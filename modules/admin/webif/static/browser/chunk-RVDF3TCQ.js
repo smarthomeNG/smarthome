@@ -1,0 +1,1 @@
+import{pa as t}from"./chunk-VX77BIW4.js";var l=class{constructor(e=""){this.order=t(1);this.field=t(e)}toggle(e){this.order.set(this.field()===e&&this.order()===1?-1:1),this.field.set(e)}apply(e){let o=this.field();if(!o)return[...e];let d=this.order(),i=r=>String(r[o]??"").toLowerCase();return[...e].sort((r,g)=>{let s=i(r),n=i(g);return s<n?-d:s>n?d:0})}};export{l as a};
