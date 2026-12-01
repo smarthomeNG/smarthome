@@ -444,7 +444,7 @@
      - psilo909
    
    * - :doc:`database <config/database>`
-     - v2.0.0
+     - v2.0.1
      - Database plugin, mit Unterstützung für SQLite 3, MySQL/MariaDB und PostgreSQL+TimescaleDB
        
        + `database Unterstützung <https://knx-user-forum.de/forum/supportforen/smarthome-py/1021844-neues-database-plugin>`_

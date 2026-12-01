@@ -6,11 +6,11 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>database Update &mdash; Dokumentation v2.0.0 v2.0.0 (Stand 25. November 2026) Dokumentation</title>
+  <title>database Update &mdash; Dokumentation v2.0.1 v2.0.0 (Stand 25. November 2026) Dokumentation</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="../../_static/css/theme.css?v=9edc463e" />
       <link rel="stylesheet" type="text/css" href="../../_static/custom.css?v=966e63c0" />
-      <link rel="stylesheet" type="text/css" href="../../_static/treeview.css?v=f8e9195c" />
+      <link rel="stylesheet" type="text/css" href="../../_static/treeview.css?v=f579613a" />
       <link rel="stylesheet" type="text/css" href="../../_static/sphinx-design.min.css?v=6a604523" />
 
   
@@ -40,7 +40,7 @@
           
           
           <a href="../../index.html" class="icon icon-home">
-            Dokumentation v2.0.0
+            Dokumentation v2.0.1
               <img src="../../_static/logo_long_inverse3.png" class="logo" alt="Logo"/>
           </a>
 <div role="search">
@@ -6837,7 +6837,7 @@
 
     <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
           <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
-          <a href="../../index.html">Dokumentation v2.0.0</a>
+          <a href="../../index.html">Dokumentation v2.0.1</a>
       </nav>
 
       <div class="wy-nav-content">
@@ -7283,6 +7283,15 @@ an (<code class="docutils literal notranslate"><span class="pre">log_cagg_&lt;Se
 Aktion. Items mit <code class="docutils literal notranslate"><span class="pre">database_maxage_action:</span> <span class="pre">delete</span></code> erhalten kein Aggregat. Die Aggregate werden
 stündlich vom Datenbank-Server aktualisiert; das jeweils aktuellste Intervall ist darin noch nicht
 enthalten.</p>
+<p>Die stündliche Aktualisierung umfasst nur Rohdaten, die jünger sind als das größte
+<code class="docutils literal notranslate"><span class="pre">database_maxage</span></code> (bzw. <code class="docutils literal notranslate"><span class="pre">default_maxage</span></code>, falls größer; mindestens drei Intervalle des
+breitesten Aggregats). Ältere Rohdaten aggregiert das Plugin bei jedem Start einmal, beginnend
+beim ältesten noch vorhandenen Rohwert - beim ersten Start mit großem Datenbestand kann das
+einige Zeit dauern. Nachträgliche Änderungen an Rohdaten, die älter als diese Grenze sind, gehen
+daher erst beim nächsten Start in die Aggregate ein. Die Grenze verhindert, dass eine
+Aktualisierung Aggregate leert, deren Rohdaten die native Aufbewahrung (siehe unten) bereits
+entfernt hat. Weicht eine bestehende Aktualisierungsregel von der Konfiguration ab, ersetzt das
+Plugin sie beim Start.</p>
 <p>Lesende Abfragen (z.B. <code class="docutils literal notranslate"><span class="pre">item.db()</span></code>-Funktionen und Verlaufsdaten für Plots) nutzen weiterhin die
 Rohdaten, solange diese vorhanden sind. Nur der Teil eines Zeitraums, der vor dem ältesten noch
 vorhandenen Rohwert des Items liegt, wird aus den Aggregaten geliefert. Bei Einzelwert-Abfragen
@@ -7299,10 +7308,14 @@ entfernt bestehende Continuous Aggregates und die Kompression nie selbst.</p>
 <p>Zusätzlich kann <code class="docutils literal notranslate"><span class="pre">timescale_native_retention:</span> <span class="pre">true</span></code> (nur bei aktivem
 <code class="docutils literal notranslate"><span class="pre">timescale_native_aggregation</span></code>) alte Rohdaten-Zeitpartitionen automatisch auf dem
 Datenbank-Server entfernen, statt sie vom Plugin einzeln löschen zu lassen. Der Schwellwert ist
-ein einziger für die gesamte <code class="docutils literal notranslate"><span class="pre">log</span></code>-Tabelle: das größte <code class="docutils literal notranslate"><span class="pre">database_maxage</span></code> aller am Plugin
-registrierten Items (bzw. <code class="docutils literal notranslate"><span class="pre">default_maxage</span></code>, falls größer) zuzüglich eines
-<code class="docutils literal notranslate"><span class="pre">timescale_chunk_interval</span></code> als Sicherheitsabstand. Ist weder <code class="docutils literal notranslate"><span class="pre">default_maxage</span></code> noch ein
-<code class="docutils literal notranslate"><span class="pre">database_maxage</span></code> gesetzt, wird die Aufbewahrung nicht aktiviert (Warnung im Log).</p>
+ein einziger für die gesamte <code class="docutils literal notranslate"><span class="pre">log</span></code>-Tabelle: die oben beschriebene Grenze der Aktualisierung
+(das größte <code class="docutils literal notranslate"><span class="pre">database_maxage</span></code> aller am Plugin registrierten Items bzw. <code class="docutils literal notranslate"><span class="pre">default_maxage</span></code>,
+falls größer) zuzüglich eines <code class="docutils literal notranslate"><span class="pre">timescale_chunk_interval</span></code> als Sicherheitsabstand. Ist weder
+<code class="docutils literal notranslate"><span class="pre">default_maxage</span></code> noch ein <code class="docutils literal notranslate"><span class="pre">database_maxage</span></code> gesetzt, wird die Aufbewahrung nicht aktiviert
+(Warnung im Log). Die Aufbewahrungsregel wird erst angelegt oder geändert, nachdem die
+Aggregation beim Start alle älteren Rohdaten erfasst hat; schlägt das fehl, bleibt sie in diesem
+Lauf unverändert (Warnung im Log). Ändert sich der Schwellwert, z.B. durch ein größeres
+<code class="docutils literal notranslate"><span class="pre">database_maxage</span></code>, ersetzt das Plugin die bestehende Regel beim Start.</p>
 <p>Ohne <code class="docutils literal notranslate"><span class="pre">timescale_native_retention</span></code> werden im nativen Modus Rohdaten dauerhaft aufbewahrt - das
 gilt bewusst auch für Items mit <code class="docutils literal notranslate"><span class="pre">database_maxage_action:</span> <span class="pre">delete</span></code>, weil die Kompression den
 zusätzlichen Platzbedarf weitgehend auffängt.</p>

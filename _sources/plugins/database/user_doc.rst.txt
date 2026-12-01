@@ -419,6 +419,16 @@ Aktion. Items mit ``database_maxage_action: delete`` erhalten kein Aggregat. Die
 stündlich vom Datenbank-Server aktualisiert; das jeweils aktuellste Intervall ist darin noch nicht
 enthalten.
 
+Die stündliche Aktualisierung umfasst nur Rohdaten, die jünger sind als das größte
+``database_maxage`` (bzw. ``default_maxage``, falls größer; mindestens drei Intervalle des
+breitesten Aggregats). Ältere Rohdaten aggregiert das Plugin bei jedem Start einmal, beginnend
+beim ältesten noch vorhandenen Rohwert - beim ersten Start mit großem Datenbestand kann das
+einige Zeit dauern. Nachträgliche Änderungen an Rohdaten, die älter als diese Grenze sind, gehen
+daher erst beim nächsten Start in die Aggregate ein. Die Grenze verhindert, dass eine
+Aktualisierung Aggregate leert, deren Rohdaten die native Aufbewahrung (siehe unten) bereits
+entfernt hat. Weicht eine bestehende Aktualisierungsregel von der Konfiguration ab, ersetzt das
+Plugin sie beim Start.
+
 Lesende Abfragen (z.B. ``item.db()``-Funktionen und Verlaufsdaten für Plots) nutzen weiterhin die
 Rohdaten, solange diese vorhanden sind. Nur der Teil eines Zeitraums, der vor dem ältesten noch
 vorhandenen Rohwert des Items liegt, wird aus den Aggregaten geliefert. Bei Einzelwert-Abfragen
@@ -436,10 +446,14 @@ Roh- und Aggregatdaten umfassen, werden aus den Rohdaten berechnet.
 Zusätzlich kann ``timescale_native_retention: true`` (nur bei aktivem
 ``timescale_native_aggregation``) alte Rohdaten-Zeitpartitionen automatisch auf dem
 Datenbank-Server entfernen, statt sie vom Plugin einzeln löschen zu lassen. Der Schwellwert ist
-ein einziger für die gesamte ``log``-Tabelle: das größte ``database_maxage`` aller am Plugin
-registrierten Items (bzw. ``default_maxage``, falls größer) zuzüglich eines
-``timescale_chunk_interval`` als Sicherheitsabstand. Ist weder ``default_maxage`` noch ein
-``database_maxage`` gesetzt, wird die Aufbewahrung nicht aktiviert (Warnung im Log).
+ein einziger für die gesamte ``log``-Tabelle: die oben beschriebene Grenze der Aktualisierung
+(das größte ``database_maxage`` aller am Plugin registrierten Items bzw. ``default_maxage``,
+falls größer) zuzüglich eines ``timescale_chunk_interval`` als Sicherheitsabstand. Ist weder
+``default_maxage`` noch ein ``database_maxage`` gesetzt, wird die Aufbewahrung nicht aktiviert
+(Warnung im Log). Die Aufbewahrungsregel wird erst angelegt oder geändert, nachdem die
+Aggregation beim Start alle älteren Rohdaten erfasst hat; schlägt das fehl, bleibt sie in diesem
+Lauf unverändert (Warnung im Log). Ändert sich der Schwellwert, z.B. durch ein größeres
+``database_maxage``, ersetzt das Plugin die bestehende Regel beim Start.
 
 Ohne ``timescale_native_retention`` werden im nativen Modus Rohdaten dauerhaft aufbewahrt - das
 gilt bewusst auch für Items mit ``database_maxage_action: delete``, weil die Kompression den
