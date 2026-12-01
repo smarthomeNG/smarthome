@@ -275,6 +275,8 @@
     "RESET": "Reset",
     "EXPAND ALL": "Expand All",
     "REDUCE ALL": "Reduce All",
+    "SORT ALPHABETICAL": "alphabetical",
+    "SORT ALPHABETICAL TOOLTIP": "Show the siblings on every level alphabetically instead of in load order (the top level is always alphabetical)",
     "MONITOR": "Monitor",
     "MONITORED": "Monitored",
     "RELOAD": "Reload",

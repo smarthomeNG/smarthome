@@ -275,6 +275,8 @@
     "RESET": "Zurücksetzen",
     "EXPAND ALL": "Alle aufklappen",
     "REDUCE ALL": "Alle zuklappen",
+    "SORT ALPHABETICAL": "alphabetisch",
+    "SORT ALPHABETICAL TOOLTIP": "Geschwister auf jeder Ebene alphabetisch statt in Ladereihenfolge anzeigen (die oberste Ebene ist immer alphabetisch)",
     "MONITOR": "Überwachen",
     "MONITORED": "Überwacht",
     "RELOAD": "Aktualisieren",

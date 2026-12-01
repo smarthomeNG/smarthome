@@ -268,6 +268,8 @@
     "RESET": "Réinitialiser",
     "EXPAND ALL": "Ouvrir tout",
     "REDUCE ALL": "Fermer tout",
+    "SORT ALPHABETICAL": "alphabétique",
+    "SORT ALPHABETICAL TOOLTIP": "Afficher les éléments de chaque niveau par ordre alphabétique au lieu de l'ordre de chargement (le premier niveau est toujours alphabétique)",
     "MONITOR": "Surveiller",
     "MONITORED": "Surveillé",
     "RELOAD": "Actualiser",
