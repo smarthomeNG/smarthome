@@ -32,10 +32,10 @@ import random
 import inspect
 import dataclasses
 import typing
-import ctypes
 import itertools
 
 import lib.env
+from lib import cancellation
 
 from lib.shtime import Shtime
 from lib.item import Items
@@ -104,17 +104,6 @@ def _parse_seconds(value) -> float | None:
     except (TypeError, ValueError):
         return None
     return seconds if seconds >= 0 else None
-
-
-def _set_async_exc(thread_ident: int, exc: type[BaseException] | None) -> None:
-    """
-    Raise ``exc`` in thread ``thread_ident`` at its next bytecode boundary; None clears a pending one.
-
-    A thread blocked in a C call (sleep, lock, socket, ...) gets the exception only when that call returns.
-    """
-    ctypes.pythonapi.PyThreadState_SetAsyncExc(
-        ctypes.c_ulong(thread_ident), None if exc is None else ctypes.py_object(exc)
-    )
 
 
 @dataclasses.dataclass
@@ -222,7 +211,7 @@ class _TaskRegistry:
         with self._lock:
             task = self._tasks.get(thread_ident)
             if task is not None and task.cancel_requested_at is not None:
-                _set_async_exc(thread_ident, None)
+                cancellation.withdraw(thread_ident)
             return self._tasks.pop(thread_ident, None)
 
     def request_cancel(self, thread_ident: int, task_id: int, now: float) -> tuple[CancelResult, RunningTask | None]:
@@ -239,7 +228,7 @@ class _TaskRegistry:
                 return 'not_found', None
             if not task.cancellable:
                 return 'not_cancellable', dataclasses.replace(task)
-            _set_async_exc(thread_ident, TaskCancelled)
+            cancellation.raise_in(thread_ident, TaskCancelled)
             if task.cancel_requested_at is None:
                 task.cancel_requested_at = now
             task.cancel_requests += 1

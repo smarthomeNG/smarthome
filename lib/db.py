@@ -32,6 +32,7 @@ import importlib
 
 from typing import OrderedDict
 
+from lib import cancellation
 from lib.shtime import Shtime
 
 _DB_QUERY_TIMEOUT_DEFAULT = 60
@@ -690,15 +691,22 @@ class Database:
                 f'Database [{self._name}]: lock() called re-entrantly by the thread that already holds it - '
                 "see transaction()'s docstring for the non-reentrancy hazard this guards against"
             )
-        acquired = self._fdb_lock.acquire(timeout=timeout)
-        if acquired:
-            self._fdb_lock_owner = threading.current_thread()
+        cancellation.hold()
+        acquired = False
+        try:
+            acquired = self._fdb_lock.acquire(timeout=timeout)
+            if acquired:
+                self._fdb_lock_owner = threading.current_thread()
+        finally:
+            if not acquired:
+                cancellation.resume()
         return acquired
 
     def release(self):
-        """Release the database lock"""
+        """Release the database lock; a logic cancellation deferred while it was held is raised here"""
         self._fdb_lock_owner = None
         self._fdb_lock.release()
+        cancellation.resume()
 
     def lock_holder_description(self):
         """' (lock currently held by thread <name>)', or '' if unheld.
@@ -730,8 +738,8 @@ class Database:
 
         Acquires self._fdb_lock, yields a cursor for the caller to run
         multiple statements against, commits on clean exit, rolls back
-        (best-effort) on any exception and re-raises it, always releases
-        the lock. Use this instead of hand-rolling
+        (best-effort) on any exception, BaseException included, and re-raises
+        it, always releases the lock. Use this instead of hand-rolling
         lock()/cursor()/commit()/rollback()/release() at each call site -
         a hand-rolled block that omits cleanup on failure leaves a
         corrupted connection for the next caller to inherit.
@@ -784,7 +792,7 @@ class Database:
         try:
             with _hang_watchdog(self.logger, self._name, 'transaction() block', timeout):
                 yield cur
-        except Exception as original_exc:
+        except BaseException as original_exc:
             try:
                 cur.close()
             except Exception:
