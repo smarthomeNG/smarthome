@@ -32,10 +32,16 @@ import logging
 import collections
 import keyword
 import os
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from lib.utils import Utils
 import lib.shyaml as shyaml
 from lib.constants import INSTANCE_DEFAULT, YAML_FILE
+
+if TYPE_CHECKING:
+    from lib.item._internal._treediff import AttrValue, ItemFileError
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +52,26 @@ reserved = ['set', 'get', 'property']
 
 REMOVE_ATTR = 'attr'
 REMOVE_PATH = 'path'
+
+
+@dataclass
+class _ItemFileErrorCollector:
+    """Collects the errors of one ``parse_itemsdir()`` run; ``filename`` is the item file being parsed."""
+
+    errors: 'list[ItemFileError]'
+    filename: str = ''
+
+
+_item_file_errors: ContextVar[_ItemFileErrorCollector | None] = ContextVar('item_file_errors', default=None)
+
+
+def _report_item_file_error(message: str, path: str | None = None) -> None:
+    """Record an error of the item file being parsed; does nothing outside of a collecting ``parse_itemsdir()``."""
+    collector = _item_file_errors.get()
+    if collector is not None:
+        from lib.item._internal._treediff import ItemFileError  # lib.item imports lib.config at import time
+
+        collector.errors.append(ItemFileError(collector.filename, message, path))
 
 
 def parse_basename(basename, configtype=''):
@@ -75,7 +101,13 @@ def parse_basename(basename, configtype=''):
     return config
 
 
-def parse_itemsdir(itemsdir, item_conf, addfilenames=False, struct_dict: dict | None = None):
+def parse_itemsdir(
+    itemsdir,
+    item_conf,
+    addfilenames=False,
+    struct_dict: dict | None = None,
+    errors: 'list[ItemFileError] | None' = None,
+):
     """
     Load and parse item configurations and merge it to the configuration tree
     The configuration is only specified by the name of the directory.
@@ -85,10 +117,13 @@ def parse_itemsdir(itemsdir, item_conf, addfilenames=False, struct_dict: dict | 
     :param item_conf:     Optional OrderedDict tree, into which the configuration should be merged
     :param addfilenames:
     :param struct_dict:   dict with all defined structs (from /etc/structs.yaml and from loaded plugins)
+    :param errors:        if given, receives an ItemFileError for every YAML load error, parse exception and
+                          unresolvable struct reference; the affected files are still parsed as far as possible
     :type itemsdir:       str
     :type item_conf:      OrderedDict
     :type addfilenames:
     :type struct_dict:    dict / OrderedDict
+    :type errors:         list[ItemFileError] | None
 
     :return: The resulting merged OrderedDict tree
     :rtype: OrderedDict
@@ -96,19 +131,27 @@ def parse_itemsdir(itemsdir, item_conf, addfilenames=False, struct_dict: dict | 
     if struct_dict is None:
         struct_dict = {}
     logger.info(f'parse_itemsdir: Beginning to parse items directory {itemsdir}')
-    for item_file in sorted(os.listdir(itemsdir)):
-        if not item_file.startswith('.'):
-            if item_file.endswith(YAML_FILE):
-                if item_file == 'logic' + YAML_FILE and itemsdir.find(os.path.join('lib', 'env')) > -1:
-                    logger.info(f'parse_itemsdir: skipping logic definition file = {itemsdir + item_file}')
-                else:
-                    try:
-                        item_conf = parse(
-                            itemsdir + item_file, item_conf, addfilenames, parseitems=True, struct_dict=struct_dict
-                        )
-                    except Exception as e:
-                        logger.exception(f'Problem reading {item_file}: {e}')
-                        continue
+    collector = None if errors is None else _ItemFileErrorCollector(errors)
+    token = _item_file_errors.set(collector)
+    try:
+        for item_file in sorted(os.listdir(itemsdir)):
+            if not item_file.startswith('.'):
+                if item_file.endswith(YAML_FILE):
+                    if item_file == 'logic' + YAML_FILE and itemsdir.find(os.path.join('lib', 'env')) > -1:
+                        logger.info(f'parse_itemsdir: skipping logic definition file = {itemsdir + item_file}')
+                    else:
+                        if collector is not None:
+                            collector.filename = item_file
+                        try:
+                            item_conf = parse(
+                                itemsdir + item_file, item_conf, addfilenames, parseitems=True, struct_dict=struct_dict
+                            )
+                        except Exception as e:
+                            logger.exception(f'Problem reading {item_file}: {e}')
+                            _report_item_file_error(f'{type(e).__name__}: {e}')
+                            continue
+    finally:
+        _item_file_errors.reset(token)
     logger.info(f'parse_itemsdir: Finished parsing items directory {itemsdir}')
     return item_conf
 
@@ -308,6 +351,17 @@ def merge_structlists(l1, l2, key=''):
         return l1 + l2
 
 
+def normalize_attr_value(value: object) -> 'AttrValue':
+    """
+    Return the form in which an attribute value is stored in the merged item tree.
+
+    Lists are kept as parsed; every other value becomes a string without newlines (multiline attributes).
+    """
+    if isinstance(value, list):
+        return value
+    return str(value).replace('\n', '')
+
+
 def merge(source, destination, source_name='', dest_name='', filename='', add=None, top=False):
     """
     Merges an OrderedDict Tree into another one
@@ -363,8 +417,7 @@ def merge(source, destination, source_name='', dest_name='', filename='', add=No
                 elif value in (None, 'None') and isinstance(destination.get(key), collections.OrderedDict):
                     pass  # a null node never replaces the subtree another file defined
                 else:
-                    # convert to string and remove newlines from multiline attributes
-                    destination[key] = str(value).replace('\n', '')
+                    destination[key] = normalize_attr_value(value)
             # if "add" dict is supplied, insert into every node, overwriting existing values
             if add and not top:
                 destination.update(add)
@@ -719,6 +772,7 @@ def add_struct_to_item_template(path, struct_name, template, struct_dict, instan
             nf['name'] = f'ERROR: {err}'
             nested_put(template, path, nf)
             logger.error(f"add_struct_to_item_template: {err} (referenced in item '{path}')")
+            _report_item_file_error(err, path)
             logger.info(f'- add_struct_to_item_template: - after add - template={dict(template)}')
             return
         else:
@@ -729,6 +783,7 @@ def add_struct_to_item_template(path, struct_name, template, struct_dict, instan
             logger.error(
                 f"add_struct_to_item_template: Struct definition for '{struct_name}' not found (referenced in item '{path}')"
             )
+            _report_item_file_error(f"struct '{struct_name}' not found", path)
             logger.info(f'- add_struct_to_item_template: - after add - template={dict(template)}')
             return
 
@@ -842,7 +897,9 @@ def parse_yaml(filename, config=None, addfilenames=False, parseitems=False, stru
     if config is None:
         config = collections.OrderedDict()
 
-    items = shyaml.yaml_load(filename, ordered=True)
+    items, load_error = shyaml.yaml_load_with_error(filename, ordered=True)
+    if load_error:
+        _report_item_file_error(load_error)
     if items is not None:
         sanitize_items(items, filename)
 

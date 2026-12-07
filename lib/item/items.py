@@ -59,6 +59,7 @@ import os
 import re
 import threading
 import types
+from collections.abc import Callable, Iterable, Iterator, Mapping
 
 import lib.config
 import lib.utils
@@ -75,8 +76,21 @@ from lib.constants import (
 )
 from lib.item._internal._instance import inheriting_descendants, refresh_inherited_instance
 from lib.item._internal._lifecycle import _detach_from_other_items_triggers, _remove_scheduler_jobs, _stop_fading
-from lib.item._internal._parsing import check_item_name_collision
+from lib.item._internal._parsing import check_item_name_collision, wire_incoming_triggers
 from lib.item._internal._pathresolution import get_absolutepath, split_destitem_from_value
+from lib.item._internal._treediff import (
+    AttrValue,
+    ItemChangeKind,
+    ItemCreateError,
+    ItemFileError,
+    ItemSyncResult,
+    ItemTreeChangedError,
+    ItemTreeDiff,
+    ItemTreeParseError,
+    ParsedItemTree,
+    diff_item_tree,
+    parsed_items,
+)
 
 from .item import Item
 from .structs import Structs
@@ -311,19 +325,15 @@ class Items:
         # Read in item definitions
         #
         self._sh.shng_status['details'] = 'Items'
-        item_conf = None
-        item_conf = lib.config.parse_itemsdir(env_dir, item_conf)
-        item_conf = lib.config.parse_itemsdir(
-            items_dir, item_conf, addfilenames=True, struct_dict=self.structs._struct_definitions
-        )
+        parsed = self._parse_item_tree(self.structs._struct_definitions, env_dir, items_dir)
 
-        for attr, value in item_conf.items():
+        for attr, value in parsed.conf.items():
             if isinstance(value, dict):
                 try:
                     self._construct_and_link(attr, value)
                 except Exception as e:
                     self.logger.error('load_itemdefinitions: Item {}: problem creating: {}'.format(attr, e))
-        del item_conf  # clean up
+        del parsed  # clean up
 
         # Test if all used attributes are defined in configuread plugins
         # feature moved to lib.metadata
@@ -333,34 +343,10 @@ class Items:
         # --------------------------------------------------------------------
         # prepare loaded items for run phase of SmartHomeNG
         #
-        self._sh.shng_status = {'code': 14, 'text': 'Starting: Preparing loaded items', 'details': 'prerun'}
+        def report_phase(phase):
+            self._sh.shng_status = {'code': 14, 'text': 'Starting: Preparing loaded items', 'details': phase}
 
-        # Build eval expressions from special functions and triggers before first run
-        for item in self.return_items():
-            item._init_prerun()
-
-        self._sh.shng_status = {'code': 14, 'text': 'Starting: Preparing loaded items', 'details': 'start scheduler'}
-        # Start schedulers of the items which have a crontab or a cycle attribute
-        for item in self.return_items():
-            item._init_start_scheduler()
-        self._sh.shng_status = {'code': 14, 'text': 'Starting: Preparing loaded items', 'details': 'eval-run'}
-        # Run initial eval to set an initial value for the item
-        # import time
-        # gstart = time.time()
-        # gduration = 0.0
-        # gcount = 0
-        for item in self.return_items():
-            item._init_run()
-            # start = time.time()
-            # calculated = item._init_run()
-            # end = time.time()
-            # if calculated:
-            #    duration = end - start
-            #    self.logger.warning(f"_init_run: {item._path}, execution time = {duration}")
-            #    gduration += duration
-            #    gcount += 1
-        # gend = time.time()
-        # self.logger.warning(f"_init_run: Totals: duration {gend-gstart}, eval execution time = {gduration} for {gcount} items")
+        self._init_items(self.return_items(), on_phase=report_phase)
 
         self._sh.shng_status = {'code': 14, 'text': 'Starting: Preparing loaded items'}
 
@@ -412,6 +398,183 @@ class Items:
 
         return child
 
+    def _parse_item_tree(
+        self, struct_dict: dict, env_dir: str | None = None, items_dir: str | None = None
+    ) -> ParsedItemTree:
+        """
+        Read all item files into one merged item tree, the way startup does.
+
+        Reads *env_dir* (the core's environment items, without ``_filename``) and then *items_dir* (the user's
+        items, with ``_filename``); later files win on conflicting attributes. A broken file does not stop the
+        read: it is reported in ``ParsedItemTree.errors`` and the other files are still returned.
+
+        :param struct_dict: struct definitions to expand ``struct:`` references in *items_dir* with
+        :param env_dir: directory with the environment item files; defaults to the smarthome instance's
+        :param items_dir: directory with the user's item files; defaults to the smarthome instance's
+        :return: merged item configuration and the errors found while reading it
+        """
+        errors: list[ItemFileError] = []
+        conf = collections.OrderedDict()
+        conf = lib.config.parse_itemsdir(env_dir or self._sh._env_dir, conf, errors=errors)
+        conf = lib.config.parse_itemsdir(
+            items_dir or self._sh._items_dir, conf, addfilenames=True, struct_dict=struct_dict, errors=errors
+        )
+        return ParsedItemTree(conf=conf, errors=tuple(errors))
+
+    def _init_items(self, items: Iterable[Item], on_phase: Callable[[str], None] | None = None) -> None:
+        """
+        Run the post-construction init phases over a batch of items: prerun (eval and trigger wiring), then
+        incoming trigger wiring, then scheduler start, then the initial eval run.
+
+        Each phase completes for the whole batch before the next one starts, so items of the batch can refer to
+        each other. Between prerun and scheduler start, items and logics that exist outside the batch get wired to
+        the batch items their trigger patterns match (see :meth:`_wire_incoming_triggers`); at startup the batch
+        is the whole tree and this wiring finds nothing to do.
+
+        :param items: the items to initialize (the whole tree at startup, a newly created subtree otherwise); read
+                      once, so a generator such as :meth:`return_items` is fine
+        :param on_phase: called with ``'prerun'``, ``'start scheduler'`` and ``'eval-run'`` before the respective phase
+        """
+
+        items = list(items)
+
+        def run_phase(name: str, method_name: str) -> None:
+            if on_phase is not None:
+                on_phase(name)
+            for item in items:
+                getattr(item, method_name)()
+
+        run_phase('prerun', '_init_prerun')
+        wired = self._wire_incoming_triggers(items)
+        run_phase('start scheduler', '_init_start_scheduler')
+        run_phase('eval-run', '_init_run')
+        for item in wired:
+            if item._eval_magic is not None:
+                item._init_run(ignore_changes=True)
+            elif item._initial_eval_pending():
+                item._init_run()
+
+    def _wire_incoming_triggers(self, batch: list[Item]) -> list[Item]:
+        """
+        Wire trigger patterns of items and logics outside *batch* to the items of *batch*.
+
+        Items outside the batch resolved their ``eval_trigger`` patterns and ``hysteresis_input`` when they were
+        initialized, so a pattern matching an item created later was not wired. A logic registered its
+        ``watch_item`` patterns the same way. Only the trigger lists of the batch items change.
+
+        :param batch: the items being initialized
+        :return: the items outside *batch* whose ``eval_trigger`` patterns matched a batch item. After the batch's own
+                 eval run, a magic eval among them is evaluated again (it is a pure function of its trigger items);
+                 any other eval runs only if its initial eval has not set a value yet, as it would at a restart
+        """
+        from lib.logic import Logics
+
+        batch_ids = {id(item) for item in batch}
+        wired = [
+            item
+            for item in self.return_items()
+            if id(item) not in batch_ids and wire_incoming_triggers(item, batch, self)
+        ]
+        logics = Logics.get_instance()
+        if logics is not None:
+            logics.wire_new_items(batch)
+        return wired
+
+    def _parse_and_diff(self) -> tuple[ParsedItemTree, ItemTreeDiff]:
+        """Parse the item files with the live struct definitions and diff the result against the live tree."""
+        parsed = self._parse_item_tree(self.structs._struct_definitions)
+        return parsed, diff_item_tree(parsed, self)
+
+    def plan_item_sync(self) -> ItemTreeDiff:
+        """
+        Preview a sync of the item files into the live tree: re-read all item files like startup does and diff the
+        result against the live items.
+
+        Takes no lock and changes nothing, so it is safe at any time; the result can be stale as soon as it is
+        returned. Pass its ``digest`` to :meth:`sync_new_items` to apply exactly what was seen.
+
+        The struct definitions are the live ones; edited struct files are not re-read.
+
+        :return: the differences: ``NEW`` items (what :meth:`sync_new_items` creates), ``CHANGED`` and ``REMOVED``
+                 items (only reported), and the parse ``errors`` that make a sync impossible
+        """
+        return self._parse_and_diff()[1]
+
+    def sync_new_items(self, expected_digest: str | None = None) -> ItemSyncResult:
+        """
+        Create the items that exist in the item files but not in the live tree, without a restart.
+
+        Under the structural-operation lock the item files are re-read and diffed against the live tree. Every
+        ``NEW`` subtree is constructed like at startup (struct-expanded config, ``_filename`` set) and linked below
+        its live parent; afterwards the whole batch is initialized once (prerun, incoming trigger wiring,
+        scheduler start, initial eval), so new items can refer to each other and existing items and logics whose
+        trigger patterns match a new item are wired to it. ``CHANGED`` and ``REMOVED`` items are not touched and
+        nothing is written to disk.
+
+        Construction is best-effort, as at startup: a child that fails to construct is dropped and logged, a root
+        that fails (exception or name collision) is reported in ``ItemSyncResult.errors`` and the other roots are
+        still created. There is no rollback.
+
+        :param expected_digest: ``ItemTreeDiff.digest`` of the plan the caller has seen; the sync is refused if the
+                                diff computed under the lock differs. ``None`` applies whatever is found.
+        :return: the paths created, the announced paths that are not live afterwards, and the root errors; all sorted
+        :raises ItemOperationBusyError: another structural item operation is running
+        :raises ItemTreeParseError: the item files contain errors (``errors`` lists them); nothing is created
+        :raises ItemTreeChangedError: ``expected_digest`` differs from the current diff; nothing is created
+        """
+        with self._operation_lock.hold('sync_new_items'):
+            parsed, diff = self._parse_and_diff()
+            if diff.errors:
+                raise ItemTreeParseError(diff.errors)
+            if expected_digest is not None and expected_digest != diff.digest:
+                raise ItemTreeChangedError(expected_digest, diff.digest)
+
+            nodes = parsed_items(parsed.conf)
+            new_changes = diff.of_kind(ItemChangeKind.NEW)
+            errors: list[ItemCreateError] = []
+            new_items: list[Item] = []
+            for change in new_changes:
+                root = self._construct_synced_root(change.path, nodes[change.path], errors)
+                if root is not None:
+                    new_items.extend(_flatten_with_children(root))
+
+            self._init_items(new_items)
+
+            created = tuple(sorted(item.property.path for item in new_items))
+            announced = {path for change in new_changes for path in (change.path, *change.descendants)}
+            not_created = tuple(sorted(path for path in announced if self.return_item(path) is None))
+            self.logger.info(
+                f'sync_new_items: created {len(created)} item(s), {len(not_created)} not created, '
+                f'{len(diff.of_kind(ItemChangeKind.CHANGED))} changed and '
+                f'{len(diff.of_kind(ItemChangeKind.REMOVED))} removed item(s) left untouched'
+            )
+            return ItemSyncResult(created, not_created, tuple(sorted(errors, key=lambda e: e.path)))
+
+    def _construct_synced_root(
+        self, path: str, config: Mapping[str, object], errors: list[ItemCreateError]
+    ) -> Item | None:
+        """
+        Construct the root of a new subtree below its live parent (top level if *path* has no parent).
+
+        :param path: path of the new root
+        :param config: parsed config of the root, including its child items
+        :param errors: receives an ``ItemCreateError`` if the root cannot be constructed
+        :return: the new item, ``None`` if construction failed
+        """
+        parent_path = path.rpartition('.')[0]
+        parent = self.return_item(parent_path) if parent_path else None
+        try:
+            if parent_path and parent is None:
+                raise ValueError(f"parent '{parent_path}' is not a live item")
+            item = self._construct_and_link(path, config, parent=parent)
+            if item is None:
+                raise ValueError('its name collides with an existing attribute')
+            return item
+        except Exception as e:
+            self.logger.error(f'sync_new_items: Item {path}: problem creating: {e}')
+            errors.append(ItemCreateError(path, str(e)))
+            return None
+
     @_exclusive_item_operation
     def create_item(self, path, config, parent=None, persist=True, filename=None, create_missing_parents=False):
         """
@@ -421,10 +584,10 @@ class Items:
         Unlike load_itemdefinitions(), which batches the init phases across
         the whole tree (to support forward references between items being
         loaded together), this runs the init phases immediately, scoped to
-        only the newly created item and its descendants. A pre-existing
-        item with a wildcard ``trigger:`` pattern that would now match this
-        new item is *not* retroactively rewired — that would require
-        re-running _init_prerun() across the whole tree on every creation.
+        only the newly created item and its descendants. Pre-existing items
+        with an ``eval_trigger`` pattern or ``hysteresis_input`` and loaded
+        logics with a ``watch_item`` pattern that match a new item are wired
+        to it (see _wire_incoming_triggers()).
 
         If *parent* is not given and *path* has a dotted parent segment,
         that parent is resolved by path. A missing parent raises ValueError
@@ -505,13 +668,7 @@ class Items:
         if item is None:
             return None
 
-        new_items = list(_flatten_with_children(item))
-        for new_item in new_items:
-            new_item._init_prerun()
-        for new_item in new_items:
-            new_item._init_start_scheduler()
-        for new_item in new_items:
-            new_item._init_run()
+        self._init_items(list(_flatten_with_children(item)))
 
         return item
 
@@ -2245,6 +2402,22 @@ class Items:
         if string in self.__items:
             return self.__item_dict[string]
 
+    def get_source_config(self, path: str) -> Mapping[str, AttrValue] | None:
+        """
+        Return the normalized config the item at *path* was built from (``LiveItemView``).
+
+        :param path: item path
+        :return: the item's ``_source_config``, ``None`` if there is no item at *path*; do not modify it
+        """
+        item = self.return_item(path)
+        return None if item is None else item._source_config
+
+    def iter_file_items(self) -> Iterator[str]:
+        """Yield the paths of the items that originate from an item file, i.e. have a ``_filename`` (``LiveItemView``)."""
+        for item in self.return_items():
+            if item._filename:
+                yield item.property.path
+
     def return_items(self, ordered=False):
         """
         Function to return a list with all defined items
@@ -2274,34 +2447,34 @@ class Items:
         :rtype: list
         """
 
-        regex, __, attr = regex.partition(':')
-        # regex = regex.replace('.', '\.').replace('*', '.*') + '$'
+        return self._filter_by_pattern(regex, (self.__item_dict[path] for path in self.__items))
+
+    @staticmethod
+    def _filter_by_pattern(pattern: str, candidates: Iterable[Item]) -> list[Item]:
+        """
+        Select the *candidates* whose path matches *pattern*, with the semantics of :meth:`match_items`.
+
+        :param pattern: item path pattern (``*`` wildcard), optionally followed by ``:attr`` or ``:attr[value]``
+        :param candidates: the items to select from
+        :return: the matching candidates, in the order given
+        """
+        regex, __, attr = pattern.partition(':')
         regex = regex.replace('.', r'\.').replace('*', '.*') + '$'
         regex = re.compile(regex)
         attr, __, val = attr.partition('[')
         val = val.rstrip(']')
         if attr != '' and val != '':
             return [
-                self.__item_dict[item]
-                for item in self.__items
-                if regex.match(item)
-                and attr in self.__item_dict[item].conf
-                and (
-                    (
-                        type(self.__item_dict[item].conf[attr]) in [list, dict]
-                        and val in self.__item_dict[item].conf[attr]
-                    )
-                    or (val == self.__item_dict[item].conf[attr])
-                )
+                item
+                for item in candidates
+                if regex.match(item._path)
+                and attr in item.conf
+                and ((type(item.conf[attr]) in [list, dict] and val in item.conf[attr]) or (val == item.conf[attr]))
             ]
         elif attr != '':
-            return [
-                self.__item_dict[item]
-                for item in self.__items
-                if regex.match(item) and attr in self.__item_dict[item].conf
-            ]
+            return [item for item in candidates if regex.match(item._path) and attr in item.conf]
         else:
-            return [self.__item_dict[item] for item in self.__items if regex.match(item)]
+            return [item for item in candidates if regex.match(item._path)]
 
     def _attribute_find(self, attr, attr_list):
         """

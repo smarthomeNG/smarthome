@@ -160,12 +160,33 @@ def yaml_load(filename, ordered=False, ignore_notfound=False):
     :return: configuration data loaded from the file (or None if an error occured)
     :rtype: Dict | OrderedDict | None
     """
+    return yaml_load_with_error(filename, ordered, ignore_notfound)[0]
+
+
+def yaml_load_with_error(filename, ordered=False, ignore_notfound=False):
+    """
+    Load a yaml file like yaml_load() and also return the load error
+
+    A file without content loads as None with an empty error string; a file that cannot be read or parsed
+    loads as None with the error text (which is logged as well).
+
+    :param filename: name of the yaml file to load
+    :type filename: str
+    :param ordered: load to an OrderedDict? Default=False
+    :type ordered: bool
+    :param ignore_notfound: do not log a missing file
+    :type ignore_notfound: bool
+
+    :return: configuration data loaded from the file (or None) and the error string ('' if there was none)
+    :rtype: Dict | OrderedDict | None, str
+    """
 
     dict_type = 'dict'
     if ordered:
         dict_type = 'OrderedDict'
     logger.info("Loading '{}' to '{}'".format(filename, dict_type))
     y = None
+    estr = ''
 
     try:
         with open(filename, 'r', encoding='utf-8-sig') as stream:
@@ -181,7 +202,7 @@ def yaml_load(filename, ordered=False, ignore_notfound=False):
         else:
             logger.error('YAML-file load error in {}:  \n{}'.format(filename, estr))
 
-    return y
+    return y, estr
 
 
 def yaml_load_fromstring(string, ordered=False):

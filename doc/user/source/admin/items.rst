@@ -26,6 +26,8 @@ ausgewählten Items angezeigt und bearbeitet werden.
     Die Baum-Struktur zeigt die in SmartHomeNG geladenen Items an. Wenn während der Laufzeit von SmartHomeNG Änderungen
     **an den Item Definitionen in den Konfigurationsdateien** vorgenommen werden, so wird dieses hier bis zu einem Neustart
     von SmartHomeNG nicht sichtbar. Änderungen, die über die hier angebotenen Funktionen erfolgen, sind unmittelbar sichtbar.
+    Neu hinzugekommene Items können ohne Neustart mit der Funktion :ref:`Neue Items von Platte übernehmen
+    <admin_items_sync>` geladen werden.
 
 
 .. image:: assets/items-itemtree.jpg
@@ -132,6 +134,43 @@ bevor er verloren geht.
    :class: screenshot
 
 
+.. _admin_items_sync:
+
+.. index:: Items; Neue Items von Platte übernehmen
+.. index:: Items; Sync
+
+Neue Items von Platte übernehmen
+--------------------------------
+
+Wurden Items in den Item-Konfigurationsdateien ergänzt (z.B. mit dem Editor unter **Item Konfiguration** oder
+direkt auf dem Server), können die **neuen** Items ohne Neustart von SmartHomeNG geladen werden. Der Button
+**Neue Items von Platte übernehmen** befindet sich in der Werkzeugleiste oberhalb des Item Baums und auf der
+Seite **Item Konfiguration**. Nach dem Anlegen oder Speichern einer Item-Konfigurationsdatei weist dort außerdem
+ein Hinweis auf die Funktion hin; übernommen wird erst nach einer Bestätigung im Dialog.
+
+Dazu liest SmartHomeNG alle Item-Dateien so ein wie beim Start und vergleicht das Ergebnis mit den geladenen Items.
+Der Dialog zeigt vor dem Übernehmen, was passieren würde:
+
+* **Neue Items:** Sie werden angelegt, wie nach einem Neustart: Plugins werden informiert, ``eval``-Ausdrücke
+  werden initial ausgeführt, und bestehende Items oder Logiken, deren ``eval_trigger`` bzw. ``watch_item`` auf die
+  neuen Items passt, werden mit ihnen verbunden. Die Items werden zusammen mit ihren Unter-Items angezeigt.
+* **Geänderte Items** (Attribute, die sich gegenüber den geladenen Items unterscheiden) und **entfernte Items**
+  werden nur angezeigt, aber nicht verändert. Dafür ist ein Neustart von SmartHomeNG erforderlich. Das gilt auch
+  für Änderungen an Struktur Templates.
+
+Die Funktion schreibt keine Dateien. Enthält eine Item-Datei Fehler (z.B. ungültiges YAML oder eine unbekannte
+Struktur), werden die Fehler mit Dateinamen angezeigt, und das Übernehmen ist gesperrt, bis die Datei korrigiert
+ist und der Dialog neu geladen wurde. Wurden die Dateien zwischen Anzeige und Übernehmen geändert, wird nichts
+übernommen; der Dialog zeigt dann den aktuellen Stand. Kann ein Item nicht angelegt werden, wird es nach dem
+Übernehmen als nicht angelegt aufgelistet (die Ursache steht im Log von SmartHomeNG); die übrigen neuen Items
+bleiben angelegt. Wie bei den anderen Aktionen kann nur eine Aktion gleichzeitig laufen.
+
+.. note::
+
+    Plugins, die ihre Items nur beim Start der Plugin-Ausführung auswerten (z.B. für ein initiales Einlesen),
+    tun das für nachträglich geladene Items nicht. In diesem Fall ist ein Neustart erforderlich.
+
+
 Item Monitoring
 ---------------
 
@@ -161,6 +200,9 @@ angelegt, gelöscht oder zur Bearbeitung ausgewählt werden.
 
 Eine Dialog-gestützte Bearbeitung einzelner Items steht über den Item Baum zur Verfügung (siehe oben). Diese Seite
 dient weiterhin der direkten Bearbeitung ganzer Item-Konfigurationsdateien im YAML Format.
+
+Neu hinzugefügte Items werden erst nach einem Neustart oder mit dem Button **Neue Items von Platte übernehmen**
+geladen (siehe :ref:`Neue Items von Platte übernehmen <admin_items_sync>`).
 
 
 Es können Item Struktur Templates angelegt werden, um sich wiederholende Strukturen einfacher zu verwalten. Item

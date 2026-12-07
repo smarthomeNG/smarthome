@@ -308,13 +308,49 @@ class Logics:
                 if update:
                     logic.add_method_trigger(update)
         # item hook
-        if hasattr(logic, 'watch_item'):
-            if isinstance(logic.watch_item, str):
-                logic.watch_item = [logic.watch_item]
-            for entry in logic.watch_item:
-                for item in self.items.match_items(entry):
-                    item.add_logic_trigger(logic)
+        for entry in self._watch_patterns(logic):
+            self._register_on(logic, self.items.match_items(entry))
         return True
+
+    @staticmethod
+    def _register_on(logic, items):
+        """
+        Register *logic* as trigger on each of *items* that does not list it yet.
+
+        :param logic: loaded logic
+        :param items: items matched by a ``watch_item`` pattern of *logic*
+        :type items: list
+        """
+        for item in items:
+            if logic not in item.get_logic_triggers():
+                item.add_logic_trigger(logic)
+
+    @staticmethod
+    def _watch_patterns(logic):
+        """
+        Return the ``watch_item`` patterns of *logic* as a list (a single pattern string is converted in place).
+
+        :param logic: loaded logic
+        :return: item patterns the logic wants to be triggered by
+        :rtype: list
+        """
+        if isinstance(logic.watch_item, str):
+            logic.watch_item = [logic.watch_item]
+        return logic.watch_item
+
+    def wire_new_items(self, items):
+        """
+        Register every loaded logic as trigger on those of *items* its ``watch_item`` patterns match.
+
+        Loading a logic registers it on the items that exist at that time; this does the same for items created
+        afterwards, restricted to *items*. A logic already registered on an item is not registered again.
+
+        :param items: newly created items
+        :type items: list
+        """
+        for logic in self._logics.values():
+            for entry in self._watch_patterns(logic):
+                self._register_on(logic, self.items._filter_by_pattern(entry, items))
 
     def __iter__(self):
         for logic in self._logics:

@@ -21,6 +21,7 @@
 
 
 import ast
+import dataclasses
 import os
 import logging
 import json
@@ -29,6 +30,7 @@ import cherrypy
 import lib.shyaml as shyaml
 from lib.item import Items
 from lib.item.errors import ItemWriteRejected
+from lib.item._internal._treediff import ItemChange, ItemChangeKind, ItemTreeChangedError, ItemTreeParseError
 from lib.item.items import ItemOperationBusyError
 from lib.utils import Utils
 
@@ -696,3 +698,123 @@ class ItemsListController(RESTResource):
     read.expose_resource = True
     read.authentication_needed = True
     read.api_doc = [ApiDoc(summary='Flat list of all items', method='get', path='/items/list', tags=['items'])]
+
+
+class ItemsSyncController(RESTResource):
+    """
+    ``/api/items/sync``: bring items that are new in the item files into the live tree without a restart.
+
+    GET answers what a sync would do (``Items.plan_item_sync()``), POST applies it
+    (``Items.sync_new_items()``) if the files still match the plan the client saw.
+    """
+
+    def __init__(self, module):
+        self._sh = module._sh
+        self.module = module
+        self.base_dir = self._sh.get_basedir()
+        self.logger = logging.getLogger(__name__)
+
+        self.items = Items.get_instance()
+
+        return
+
+    @staticmethod
+    def _error_body(status: int, code: str, message: str, **details: object) -> bytes:
+        """
+        Set the response status and build a JSON error body the client can tell apart by ``error``.
+
+        The body has the fields of the module's error pages (``error``, ``status``) with ``error`` a
+        machine-readable code, plus ``message`` and the given details.
+
+        :param status: HTTP status of the response
+        :param code: value of ``error``
+        :param message: human-readable reason
+        :param details: further fields of the body
+        :return: JSON error body, as bytes: CherryPy's encode tool encodes only ``text/*`` bodies
+        """
+        cherrypy.response.status = status
+        cherrypy.response.headers['Content-Type'] = 'application/json'
+        return json.dumps({'error': code, 'status': str(status), 'message': message, **details}).encode('utf-8')
+
+    @staticmethod
+    def _change_json(change: ItemChange) -> dict[str, object]:
+        """
+        JSON-ready dict of a change without its kind (the response groups changes by kind).
+
+        :param change: change to serialize
+        :return: ``{"path", "attributes": [{"name", "old", "new"}], "descendants"}``
+        """
+        return {key: value for key, value in dataclasses.asdict(change).items() if key != 'kind'}
+
+    #  GET /api/items/sync
+    def read(self, id=None):
+        """
+        Handle GET requests - preview of a sync, no side effects.
+
+        :return: JSON ``{"digest", "errors", "new", "changed", "removed"}``, changes grouped by kind
+        """
+        if self.items is None:
+            self.items = Items.get_instance()
+
+        diff = self.items.plan_item_sync()
+        body = {'digest': diff.digest, 'errors': [dataclasses.asdict(error) for error in diff.errors]}
+        for kind in ItemChangeKind:
+            body[kind.value] = [self._change_json(change) for change in diff.of_kind(kind)]
+        return json.dumps(body)
+
+    read.expose_resource = True
+    read.authentication_needed = True
+    read.api_doc = [
+        ApiDoc(
+            summary='Preview of "Sync new items from disk": new, changed and removed items',
+            method='get',
+            path='/items/sync',
+            tags=['items'],
+        )
+    ]
+
+    #  POST /api/items/sync
+    def add(self, id=None):
+        """
+        Handle POST requests - create the items that are new in the item files.
+
+        Request body: JSON object ``{"digest": "<digest of the GET response the user confirmed>"}``. Nothing
+        is created unless the files still produce that digest.
+
+        :return: JSON ``{"created": [path], "not_created": [path], "errors": [{"path", "message"}]}``
+        """
+        if self.items is None:
+            self.items = Items.get_instance()
+
+        body = cherrypy.request.body.read()
+        try:
+            digest = json.loads(body)['digest']
+        except (json.JSONDecodeError, KeyError, TypeError):
+            digest = None
+        if not isinstance(digest, str):
+            raise cherrypy.HTTPError(400, 'Invalid JSON body — expected {"digest": "<digest from GET /items/sync>"}')
+
+        try:
+            result = self.items.sync_new_items(digest)
+        except ItemTreeChangedError as e:
+            return self._error_body(409, 'tree_changed', str(e), expected=e.expected, actual=e.actual)
+        except ItemOperationBusyError as e:
+            return self._error_body(409, 'busy', str(e))
+        except ItemTreeParseError as e:
+            return self._error_body(
+                422, 'parse_errors', str(e), errors=[dataclasses.asdict(error) for error in e.errors]
+            )
+        return json.dumps(dataclasses.asdict(result))
+
+    add.expose_resource = True
+    add.authentication_needed = True
+    add.api_doc = [
+        ApiDoc(
+            summary='Create the items that are new in the item files (digest from GET /items/sync)',
+            method='post',
+            path='/items/sync',
+            tags=['items'],
+            request_body='application/json',
+            request_example='{"digest": "<digest from GET /items/sync>"}',
+        )
+    ]

@@ -175,6 +175,7 @@ class Property:
     def eval(self, value):
 
         if isinstance(value, str):
+            self._item._eval_magic = None
             if value == '':
                 self._item._eval = None
             else:

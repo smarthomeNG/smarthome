@@ -66,19 +66,23 @@ So the whole subtree under a top-level item is built and registered
 depth-first in one constructor call, before `_construct_and_link()` even
 returns.
 
-Once every item in the configuration exists, `Items` runs three passes over
-the *entire* tree, in order:
+Once every item in the configuration exists, `Items._init_items(batch)` runs
+these passes over the *entire* tree (startup) or over a batch of newly
+created items (`create_item()`, `sync_new_items()`), in order:
 
 1. `_init_prerun()` — wire up cross-item dependencies (see below).
-2. `_init_start_scheduler()` — start scheduler jobs for items with a
+2. `_wire_incoming_triggers()` — make items *outside* the batch aware of
+   batch items they refer to (see "Items created after startup"). Nothing
+   lies outside the batch at startup, so it does nothing there.
+3. `_init_start_scheduler()` — start scheduler jobs for items with a
    `crontab` or `cycle` attribute.
-3. `_init_run()` — run the initial `eval` for items that have both an `eval`
+4. `_init_run()` — run the initial `eval` for items that have both an `eval`
    and an `eval_trigger`. Skipped for items with a `cache` attribute and for
    items whose value was already set during construction (e.g. a plugin's
    `parse_item()` restoring it), recognised by `changed_by` no longer
    starting with `Init`.
 
-These are three separate passes over *all* items, not folded into
+These are separate passes over *all* items of the batch, not folded into
 construction, specifically so that an item's `eval_trigger` can name another
 item defined later in the YAML tree — by the time pass 1 runs, every item
 already exists, so forward references resolve correctly.
@@ -310,11 +314,14 @@ tree while SmartHomeNG is running:
 
 - **`create_item()`** does what `_construct_and_link()` does at startup,
   but for a single new (sub)tree at runtime — and, unlike startup, runs the
-  three init passes immediately for just that subtree, since there's no
-  batch of sibling items to wait for. A pre-existing item whose wildcard
-  `trigger:` pattern would match the new item is not rewired. `struct:`
-  references in the new config are expanded here (`_expand_struct_refs()`),
-  since the YAML loader isn't involved.
+  init passes immediately for just that subtree, since there's no batch of
+  sibling items to wait for. Pre-existing items and logics whose trigger
+  patterns match the new items are wired to them (see "Items created after
+  startup"). `struct:` references in the new config are expanded here
+  (`_expand_struct_refs()`), since the YAML loader isn't involved.
+- **`plan_item_sync()`** / **`sync_new_items()`** create the items that
+  exist in the item files but not in the live tree, without a restart (see
+  "Syncing new items from disk").
 - **`edit_item()`** changes an existing item's attributes *in place*, via
   `_apply_config()`, instead of replacing the `Item` object. That matters
   because other items hold direct references to this item (in their
@@ -361,6 +368,113 @@ and are serialised by a non-blocking, reentrant lock (`_ExclusiveOperationLock`)
 a second structural operation from another thread is refused with
 `ItemOperationBusyError` instead of queued, because an operation can run for
 minutes (plugin stop/run). The admin API reports that as HTTP 409.
+`sync_new_items()` takes the same lock but writes no file.
+
+### Items created after startup
+
+`_init_items()` is the one place that runs the init passes, for startup,
+`create_item()` and `sync_new_items()` alike. Between pass 1 and the
+scheduler pass, `_wire_incoming_triggers(batch)` handles the references
+that point *into* the batch from outside it:
+
+- For every item outside the batch, `wire_incoming_triggers()`
+  (`_internal/_parsing.py`) matches its `eval_trigger`/`trigger` patterns
+  (same matcher as `match_items()`, including the `:attr` suffix) and its
+  `hysteresis_input` against the batch items only, and appends the item to
+  each matching batch item's `_items_to_trigger` /
+  `_hysteresis_items_to_trigger`. Existing configuration is not changed;
+  only the new items' trigger lists are written.
+- If a pattern of an item with a magic `eval` (`sum`, `avg`, `max`, `min`,
+  `and`, `or`; remembered in `Item._eval_magic`) matched a batch item, the
+  expression is rebuilt over all current matches by `build_magic_eval()`,
+  the same function `init_prerun()` uses. An `eval` assigned at runtime
+  clears `_eval_magic` and is never rebuilt.
+- `Logics.wire_new_items(batch)` registers every loaded logic whose
+  `watch_item` patterns match a batch item. It does nothing while no
+  `Logics` instance exists (items are loaded before logics at startup).
+
+A target is registered at most once per trigger item or logic, however many
+patterns match it (`_match_trigger_items()`, `_append_once()`), at startup
+as well.
+
+## Syncing new items from disk
+
+`Items.plan_item_sync() -> ItemTreeDiff` and
+`Items.sync_new_items(expected_digest=None) -> ItemSyncResult` bring items
+that were added to the item files after startup into the live tree. The goal
+is that a new item behaves as if it had been present at the last restart:
+same merge of the files, same construction path (`_construct_and_link()`
+semantics, plugin `parse_item()`), same init passes, same trigger wiring. The
+types are in `lib/item/_internal/_treediff.py`.
+
+**Plan.** `plan_item_sync()` re-parses `env_dir` and `items_dir`
+(`_parse_item_tree()`, files in alphabetical order, later files win) with the
+live struct definitions — struct files are not re-read — and diffs the result
+against the live tree. It takes no lock and has no side effects. The
+`ItemTreeDiff` holds `changes`, `errors` and a `digest` (sha256 of the
+canonical JSON of both); `of_kind()` filters the changes. `diff_item_tree()`
+is a pure function over a `LiveItemView` (`get_source_config()`,
+`iter_file_items()`), implemented by `Items`.
+
+| Kind | Rule | Reported as |
+|---|---|---|
+| `NEW` | parsed path that is not live | topmost path only, `descendants` = the NEW paths below it |
+| `CHANGED` | item exists on both sides and its parsed attributes differ from `Item._source_config` | `attributes` = sorted `AttributeDelta(name, old, new)`, `None` = absent |
+| `REMOVED` | live item with a `_filename` whose path is no longer parsed | topmost path only, `descendants` = the removed file items below it |
+
+- `Item._source_config` is the normalized config an item was built from
+  (struct-expanded, without child dicts and `_filename`), stored by
+  `_apply_config()` — so by construction, `create_item()` and `edit_item()`
+  alike. It is compared instead of `item.conf` because `conf` is
+  post-processed (relative references resolved, casts applied).
+- Items without `_filename` (created at runtime by plugins or logics, env
+  items) are never `REMOVED`. A NEW root's parent is always live.
+- `_filename` is not part of the comparison.
+- Unchanged items are not listed.
+
+**File errors.** A YAML load error, an exception while parsing a file, or a
+struct reference that cannot be resolved is recorded as an `ItemFileError`
+(`filename`, `message`, optional item `path`) in `ItemTreeDiff.errors`
+instead of aborting the plan. A file with errors would otherwise read as
+"all its items removed", so `sync_new_items()` refuses to run while
+`errors` is non-empty.
+
+**Apply.** `sync_new_items()` runs under the operation lock, re-parses and
+re-diffs, then:
+
+1. raises `ItemTreeParseError(errors)` if the diff has errors;
+2. raises `ItemTreeChangedError(expected, actual)` if `expected_digest` is
+   given and differs from the fresh digest (the files changed after the
+   user saw the plan);
+3. constructs each NEW root below its live parent (top level if the path has
+   no dot); a root that raises, collides with an existing attribute name or
+   has no live parent becomes an `ItemCreateError` and the other roots
+   continue;
+4. runs one `_init_items()` over all constructed items, so the items see
+   each other and the incoming trigger wiring above applies.
+
+The `ItemSyncResult` holds `created` (sorted paths live afterwards),
+`not_created` (sorted paths from the plan that are not live: children
+dropped by `Item.__init__()`, failed roots and their descendants) and
+`errors` (root failures only; a dropped child shows up in `not_created`, its
+cause in the log). Partial success returns normally. There is no rollback, as
+at startup an erroneous child is dropped. `ItemOperationBusyError` is raised
+by the lock when another structural operation runs. Nothing is written to
+disk, and `CHANGED`/`REMOVED` items are never touched.
+
+**Known gaps**
+
+- Plugins that act on collected items only in `run()` (initial reads and the
+  like) do not do so for items added later — the same as for `create_item()`.
+- The diff compares configuration; it does not show effects (eval results,
+  plugin rebinds). Changed, removed and struct-defined items need a restart.
+- A rebuilt magic `eval` lists its trigger items in registry (creation)
+  order, a restart in the order of the merged tree; `and`/`or` can return
+  different values if new items are created out of file order.
+- The "trigger item not found" warning of `init_prerun()` is not emitted by
+  the incoming wiring.
+- `sync_new_items()` does not catch exceptions of `_init_items()`; a plugin
+  raising in `parse_item()` or a prerun aborts the batch after construction.
 
 `Items` also owns two smaller registries worth knowing about:
 `plugin_attributes`/`plugin_attribute_prefixes`, populated by

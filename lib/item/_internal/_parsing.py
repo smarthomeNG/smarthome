@@ -132,6 +132,7 @@ def parse_eval_attribute(item, attribute_name, value):
     :param attribute_name: Attribute key (used for logging in path resolution).
     :param value:          Raw attribute value from item configuration.
     """
+    item._eval_magic = None
     if value == '':
         item._eval_unexpanded = ''
         item._eval = None
@@ -604,6 +605,54 @@ def build_on_xx_list(on_dest_list, on_eval_list):
 # ---------------------------------------------------------------------------
 
 
+MAGIC_EVAL_KEYWORDS = ('and', 'or', 'sum', 'avg', 'max', 'min')
+
+
+def _match_trigger_items(item, items_instance, warn=False):
+    """
+    Return the live items matched by the ``eval_trigger`` patterns of *item*, pattern by pattern in order.
+
+    An item matched by several patterns is listed once, at its first occurrence.
+
+    :param item: ``Item`` instance with ``_trigger`` set.
+    :param items_instance: the ``Items`` singleton, which provides the pattern matching.
+    :param warn: log a warning for every pattern that matches no item while *item* has an eval.
+    :return: the matched items without duplicates.
+    """
+    matched = []
+    for trigger in item._trigger:
+        found = items_instance.match_items(trigger)
+        if warn and not found and item._eval:
+            logger.warning(f"item '{item._path}': trigger item '{trigger}' not found for function '{item._eval}'")
+        for candidate in found:
+            _append_once(matched, candidate)
+    return matched
+
+
+def build_magic_eval(keyword, trigger_items):
+    """
+    Build the Python expression a magic eval keyword stands for.
+
+    :param keyword: one of :data:`MAGIC_EVAL_KEYWORDS`.
+    :param trigger_items: the ``Item`` objects the expression combines, in order.
+    :return: the expression over ``sh.<id>()`` calls of *trigger_items*.
+    """
+    items_expr = ['sh.' + str(x.id()) + '()' for x in trigger_items]
+    if keyword == 'and':
+        return ' and '.join(items_expr)
+    if keyword == 'or':
+        return ' or '.join(items_expr)
+    if keyword == 'sum':
+        return ' + '.join(items_expr)
+    if keyword == 'avg':
+        return '({0})/{1}'.format(' + '.join(items_expr), len(items_expr))
+    if keyword == 'max':
+        return 'max({0})'.format(','.join(items_expr))
+    if keyword == 'min':
+        return 'min({0})'.format(','.join(items_expr))
+    raise ValueError(f'not a magic eval keyword: {keyword!r}')
+
+
 def init_prerun(item):
     """
     Wire up eval triggers and hysteresis triggers before the first item run.
@@ -618,7 +667,8 @@ def init_prerun(item):
     - Appends *item* to each match's ``_items_to_trigger`` list (excluding
       self-references).
     - Rewrites the magic eval keywords ``and``, ``or``, ``sum``, ``avg``,
-      ``max``, ``min`` into proper Python expressions over the trigger items.
+      ``max``, ``min`` into proper Python expressions over the trigger items
+      (:func:`build_magic_eval`) and remembers the keyword in ``item._eval_magic``.
 
     For ``hysteresis_input``:
     - Looks up the triggering item.
@@ -631,28 +681,13 @@ def init_prerun(item):
     items_instance = Items.get_instance()
 
     if item._trigger:
-        _items = []
-        for trigger in item._trigger:
-            if items_instance.match_items(trigger) == [] and item._eval:
-                logger.warning(f"item '{item._path}': trigger item '{trigger}' not found for function '{item._eval}'")
-            _items.extend(items_instance.match_items(trigger))
+        _items = _match_trigger_items(item, items_instance, warn=True)
         for triggered in _items:
             if triggered != item:
                 triggered._items_to_trigger.append(item)
-        if item._eval:
-            items_expr = ['sh.' + str(x.id()) + '()' for x in _items]
-            if item._eval == 'and':
-                item._eval = ' and '.join(items_expr)
-            elif item._eval == 'or':
-                item._eval = ' or '.join(items_expr)
-            elif item._eval == 'sum':
-                item._eval = ' + '.join(items_expr)
-            elif item._eval == 'avg':
-                item._eval = '({0})/{1}'.format(' + '.join(items_expr), len(items_expr))
-            elif item._eval == 'max':
-                item._eval = 'max({0})'.format(','.join(items_expr))
-            elif item._eval == 'min':
-                item._eval = 'min({0})'.format(','.join(items_expr))
+        if item._eval in MAGIC_EVAL_KEYWORDS:
+            item._eval_magic = item._eval
+            item._eval = build_magic_eval(item._eval_magic, _items)
 
     if item._hysteresis_input:
         triggering_item = items_instance.return_item(item._hysteresis_input)
@@ -665,3 +700,37 @@ def init_prerun(item):
                 if item._hysteresis_log:
                     logger.notice(f'_init_prerun: Adding to triggering_item {item}')
                 triggering_item._hysteresis_items_to_trigger.append(item)
+
+
+def wire_incoming_triggers(item, new_items, items_instance):
+    """
+    Wire the triggers of *item* to those *new_items* its patterns match.
+
+    *item* is initialized already and is not part of *new_items*. Its ``eval_trigger`` patterns (same matching
+    as in :func:`init_prerun`) and its ``hysteresis_input`` are resolved against *new_items* only; each matched
+    new item gets *item* appended to its trigger list unless it is listed there already.
+
+    :param item: ``Item`` instance outside *new_items*.
+    :param new_items: the items created after *item* was initialized.
+    :param items_instance: the ``Items`` singleton, which provides the pattern matching.
+    :return: True if an ``eval_trigger`` pattern of *item* matched one of *new_items*.
+    """
+    gained_match = False
+    for trigger in item._trigger or ():
+        for triggering in items_instance._filter_by_pattern(trigger, new_items):
+            _append_once(triggering._items_to_trigger, item)
+            gained_match = True
+    if gained_match and item._eval_magic:
+        item._eval = build_magic_eval(item._eval_magic, _match_trigger_items(item, items_instance))
+
+    if item._hysteresis_input:
+        for triggering in new_items:
+            if triggering._path == item._hysteresis_input:
+                _append_once(triggering._hysteresis_items_to_trigger, item)
+    return gained_match
+
+
+def _append_once(targets, item):
+    """Append *item* to the list *targets* unless that very item is in it already."""
+    if not any(target is item for target in targets):
+        targets.append(item)

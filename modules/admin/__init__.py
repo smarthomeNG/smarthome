@@ -485,6 +485,7 @@ class WebApi(RESTResource):
         self.files = FilesController(self.module)
         self.items = ItemsController(self.module)
         self.items.list = ItemsListController(self.module)
+        self.items.sync = ItemsSyncController(self.module)
         self.functions = FunctionsController(self.module)
         self.functions.reload = FunctionsReloadController(self.module)
         self.logics = LogicsController(self.module)

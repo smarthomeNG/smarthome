@@ -39,6 +39,7 @@ import inspect
 
 import dateutil.tz as _tz
 
+from lib.config import normalize_attr_value
 from lib.shtime import Shtime
 import lib.env
 from lib.plugin import Plugins
@@ -111,6 +112,7 @@ from .helpers import (  # noqa - cast_foo methods are accessed via globals()
 )
 from ._internal._typehandler import TypeHandler, ListHandler, DictHandler, HANDLER_MAP  # noqa: F401
 from ._internal._history import ItemHistory
+from ._internal._treediff import AttrValue
 from ._internal._instance import apply_effective_instance
 from ._internal._logchange import log_on_change
 from ._internal._eval import run_eval, run_on_xxx, run_on_update, run_on_change
@@ -252,6 +254,8 @@ class Item:
             self._sh.shng_status['details'] = str(items_count)  # Item Zähler übertragen
 
         self._filename = None
+        self._source_config: dict[str, AttrValue] = {}
+        """Normalized scalar attributes of the config the item was last built from (see _apply_config())."""
         self.__children = []
         self.conf = {}
         self._fading = False
@@ -443,10 +447,20 @@ class Item:
         - self._filename — which YAML file this item persists to; callers
           decide that separately, it is not part of attribute config
 
+        Also stores ``self._source_config``: the normalized scalar attributes of *config*
+        (``lib.config.normalize_attr_value()``), without child dicts and ``_filename``.
+        It is the effective config as the item files define it - ``self.conf`` and the
+        core attribute fields are post-processed and cannot be compared to a parsed file.
+
         :param config: Attribute configuration dict (same shape create_item()
                         and a static item definition use)
         :type config: dict
         """
+        self._source_config = {
+            attr: copy.deepcopy(normalize_attr_value(value))
+            for attr, value in config.items()
+            if attr != '_filename' and not isinstance(value, dict)
+        }
         self._autotimer_time = None
         self._autotimer_value = None
         self._cycle_time = None
@@ -461,6 +475,7 @@ class Item:
 
         self._eval = None
         self._eval_unexpanded = ''
+        self._eval_magic: str | None = None  # magic eval keyword that ``_eval`` was expanded from, if any
         self._eval_trigger = False
         self._eval_on_trigger_only = False
         self._trigger = None
@@ -1276,21 +1291,33 @@ class Item:
         """Return resolved value for 'cycle'/'autotimer'/'cron' — delegates to _autotimer.get_attr_value()."""
         return _get_attr_value(self, attr, value)
 
-    def _init_run(self):
+    def _initial_eval_pending(self) -> bool:
+        """True while the item holds its initial value: neither its initial eval nor anything else has set it."""
+        changed_by = self._history.get_last_change_by()
+        return changed_by.startswith('Init') and not changed_by.startswith('Init:Eval')
+
+    def _init_run(self, ignore_changes: bool = False):
         """
         Run initial eval to set an initial value for the item
 
-        Called from Items.load_itemdefinitions
+        Called from Items._init_items
 
         Skipped if a plugin already assigned a real value during parse_item()
         (e.g. database/rrd 'init' restore via item.set()) - changed_by no
         longer starts with 'Init' in that case, so forcing the eval here
         would recompute from an already-current value (double-counting for
         accumulator-style evals).
+
+        :param ignore_changes: run the eval even if the value changed since init; only for evals that are a pure
+                               function of their trigger items (magic eval keywords)
         """
         if self._trigger:
             # Only if item has an eval_trigger
-            if self._eval and not self._cache and self._history.get_last_change_by().startswith('Init'):
+            if (
+                self._eval
+                and not self._cache
+                and (ignore_changes or self._history.get_last_change_by().startswith('Init'))
+            ):
                 # Only if item has an eval expression
                 self._sh.trigger(
                     name=self._path,
