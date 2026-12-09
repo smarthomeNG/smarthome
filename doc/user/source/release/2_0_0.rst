@@ -282,6 +282,8 @@ Updates in the CORE
     * running logics can be cancelled (exception ``TaskCancelled``), manually in the Admin GUI or automatically with
       the logic parameter ``runtime_cancel``
     * a lock that cannot be acquired is logged with its holder instead of "Deadlock!"
+    * logic parameter ``on_overlap``: a trigger arriving while the logic still runs is run in parallel (default),
+      skipped (``skip``) or coalesced into one more run with the last trigger (``rerun_last``)
 
   * lib.shyaml: plain ruamel.yaml round trip with the YAML API, ``ruamel.yaml>=0.16.7,<0.20``
 
@@ -301,7 +303,7 @@ Updates in the CORE
     * threads page shows type and runtime of running tasks and their current stack, highlights overdue tasks and
       allows to cancel logics
     * item edit/rename/copy/delete and references in the GUI and the REST API
-    * logic editor: ``runtime_warn`` and ``runtime_cancel`` per logic
+    * logic editor: ``runtime_warn``, ``runtime_cancel`` and ``on_overlap`` per logic
     * configuration forms: generate button and reveal toggle for secret parameters and passwords
       (``PUT /api/services/generatesecret``), hidden parameters are masked in the system settings
     * REST based stream API instead of the legacy /adm API, ``openapi.yaml`` generated from the route metadata
@@ -507,7 +509,7 @@ Dokumentation
 * upgrade to Sphinx 9, improved search weighting
 * Admin GUI: dashboard, git pull, stopping the core and power actions of the host, threads page with running tasks
   and cancelling of logics, logic groups, item editing
-* Logiken: exception ``TaskCancelled``, parameters ``runtime_warn`` and ``runtime_cancel``
+* Logiken: exception ``TaskCancelled``, parameters ``runtime_warn``, ``runtime_cancel`` and ``on_overlap``
 * Items: all names of the eval namespace, the initial eval on startup, ``trigger`` and ``trigger_condition``
 * Konfiguration: the inherited ``instance`` attribute, all parameters of ``etc/smarthome.yaml``, configuration files
   and directories, the templates in ``templates/``, content of a configuration backup

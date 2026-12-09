@@ -52,6 +52,17 @@ Die folgenden Parameter können für eine Logik in der Konfigurationsdatei im Ve
 |                  | ``Event.wait()``, Netzwerk, ``subprocess``) erst wenn diese zurückkehren. ``try/finally``     |
 |                  | Blöcke laufen beim Abbruch. Ein ``except:`` ohne Exception-Typ verschluckt den Abbruch.       |
 +------------------+-----------------------------------------------------------------------------------------------+
+| on_overlap       | **Optional**: Legt fest, was ein Trigger bewirkt, der eintrifft, während die Logik noch       |
+|                  | läuft:                                                                                        |
+|                  |                                                                                               |
+|                  | - ``parallel`` (Standard): Die Logik läuft ein weiteres Mal parallel.                         |
+|                  | - ``skip``: Der Trigger wird verworfen (Log auf DEBUG).                                       |
+|                  | - ``rerun_last``: Der Trigger wird zurückgestellt. Nach Ende des laufenden Laufs läuft die    |
+|                  |   Logik genau einmal erneut, mit dem zuletzt eingetroffenen Trigger (``trigger['value']``     |
+|                  |   etc.); frühere zurückgestellte Trigger entfallen.                                           |
+|                  |                                                                                               |
+|                  | Ein abgebrochener Lauf (``TaskCancelled``) gibt die Logik ebenfalls frei.                     |
++------------------+-----------------------------------------------------------------------------------------------+
 | enabled          | **Optional**: ``enabled`` kann auf ``False`` gesetzt werden um die Ausführung der Logik       |
 |                  | auszusetzen. Der Ausführungsstatus der Logik kann über das CLI-Plugin oder das Admin          |
 |                  | Interface gesetzt werden.                                                                     |

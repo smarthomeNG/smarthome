@@ -120,7 +120,14 @@ laufen (z.B. mit ``time.sleep``), kann hier ein höherer Wert eingetragen werden
 ``runtime_cancel``: Sekunden, nach denen ein Lauf automatisch abgebrochen wird. Bei leerem Feld wird nie automatisch
 abgebrochen.
 
-Beide Parameter werden in ``logic.yaml`` gespeichert, siehe
+Während Lauf
+~~~~~~~~~~~~
+
+``on_overlap``: Was ein Trigger bewirkt, der eintrifft, während die Logik noch läuft: parallel ausführen
+(``parallel``, Standard), Trigger verwerfen (``skip``) oder nach Ende des laufenden Laufs genau einmal erneut mit dem
+zuletzt eingetroffenen Trigger ausführen (``rerun_last``).
+
+Alle drei Parameter werden in ``logic.yaml`` gespeichert, siehe
 :doc:`Standardparameter von Logiken </referenz/logiken/logiken_standardparameter>`. Sie gelten für die geladene Logik
 nach dem Speichern mit Neuladen der Logik.
 

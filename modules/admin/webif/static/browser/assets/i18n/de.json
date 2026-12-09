@@ -506,6 +506,11 @@
     "RUNTIME_CANCEL": "Laufzeit-Abbruch (s)",
     "RUNTIME_CANCEL_HINT": "Sekunden, nach denen ein Lauf automatisch abgebrochen wird. Leer: nie.",
     "RUNTIME_INVALID": "Muss leer oder eine Sekundenzahl >= 0 sein",
+    "ON_OVERLAP": "Während Lauf",
+    "ON_OVERLAP_HINT": "Was ein Trigger bewirkt, während die Logik noch läuft.",
+    "ON_OVERLAP_PARALLEL": "parallel ausführen",
+    "ON_OVERLAP_SKIP": "Trigger verwerfen",
+    "ON_OVERLAP_RERUN_LAST": "danach erneut mit letztem Trigger",
     "SAVED": "Gespeichert",
     "SAVED_AND_LOADED": "Gespeichert und geladen",
     "RENAMED": "Logik umbenannt"

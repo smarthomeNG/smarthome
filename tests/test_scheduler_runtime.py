@@ -32,6 +32,8 @@ BUSY_LOGIC_CODE = 'logic.entered.set()\nwhile not logic.release.is_set():\n    p
 
 POLLING_LOGIC_CODE = 'logic.entered.set()\nwhile not logic.release.is_set():\n    logic.release.wait(0.05)\n'
 
+COUNTING_LOGIC_CODE = 'logic.runs.append(trigger["value"])\nlogic.entered.set()\nlogic.release.wait(5)\n'
+
 
 def _elapsed(task, seconds):
     """``now`` value at which ``task`` has run at least ``seconds`` (float addition can land just below)."""
@@ -331,8 +333,8 @@ class TestCancelTask(_TaskTestCase):
         self.assertIn('cancelled after', logs.output[-1])
 
 
-class TestWorkerLoop(_TaskTestCase):
-    """A real ``Scheduler._worker()`` loop serving the run queue."""
+class _WorkerLoopTestCase(_TaskTestCase):
+    """A real ``Scheduler._worker()`` loop serving the run queue; tests start ``self.worker`` themselves."""
 
     def setUp(self):
         super().setUp()
@@ -350,6 +352,8 @@ class TestWorkerLoop(_TaskTestCase):
     def _queue(self, name, obj):
         self.sched.trigger(name, obj, by='Test')
 
+
+class TestWorkerLoop(_WorkerLoopTestCase):
     def test_task_queued_without_waiting_worker_starts_without_wait_timeout(self):
         task = _HangingTask()
         task.release.set()
@@ -373,6 +377,75 @@ class TestWorkerLoop(_TaskTestCase):
 
         self.assertTrue(follow_up.entered.wait(JOIN_TIMEOUT))
         self.assertTrue(self.worker.is_alive())
+
+
+class TestOverlap(_WorkerLoopTestCase):
+    """``on_overlap`` (logic.yaml): what a trigger does while the same logic is still running."""
+
+    def _start_counting_logic(self, name, **attributes):
+        """Start a hanging logic that records each run's trigger value in ``logic.runs``; returns the logic."""
+        logic = self._make_logic(name, COUNTING_LOGIC_CODE, **attributes)
+        logic.runs = []
+        self._run_in_worker(f'logics.{name}', logic, value=1)
+        self.assertTrue(logic.entered.wait(JOIN_TIMEOUT))
+        return logic
+
+    def _run_again(self, logic, value):
+        """Run ``logic`` a second time on its own worker thread and wait until that run has returned."""
+        logic.entered.clear()
+        t = self._run_in_worker(f'logics.{logic.name}', logic, value=value)
+        t.join(JOIN_TIMEOUT)
+        return t
+
+    def test_skip_drops_run_while_logic_is_running(self):
+        logic = self._start_counting_logic('single', on_overlap='skip')
+
+        t = self._run_again(logic, 2)
+
+        self.assertFalse(t.is_alive())
+        self.assertEqual(logic.runs, [1])
+        [running] = self.sched.get_running_tasks()
+        self.assertEqual(running.trigger['value'], 1)
+
+    def test_rerun_last_runs_once_more_with_last_trigger_after_running_one_ends(self):
+        self.worker.start()
+        logic = self._start_counting_logic('coalesce', on_overlap='rerun_last')
+        self._run_again(logic, 2)
+        self._run_again(logic, 3)
+
+        logic.release.set()
+
+        self.assertTrue(logic.entered.wait(JOIN_TIMEOUT))
+        self.assertEqual(logic.runs, [1, 3])
+
+    def test_cancelled_run_lets_next_trigger_run(self):
+        logic, t = self._run_hanging_logic('single', BUSY_LOGIC_CODE, on_overlap='skip')
+        [running] = self.sched.get_running_tasks()
+        self.sched.cancel_task(running.thread_ident, running.task_id)
+        t.join(JOIN_TIMEOUT)
+
+        logic.entered.clear()
+        logic.release.set()
+        self._run_in_worker('logics.single', logic)
+
+        self.assertTrue(logic.entered.wait(JOIN_TIMEOUT))
+
+    def test_parallel_by_default(self):
+        logic = self._start_counting_logic('multi')
+        logic.entered.clear()
+
+        self._run_in_worker('logics.multi', logic, value=2)
+
+        self.assertTrue(logic.entered.wait(JOIN_TIMEOUT))
+        self.assertEqual(sorted(logic.runs), [1, 2])
+        self.assertEqual(len(self.sched.get_running_tasks()), 2)
+
+    def test_invalid_on_overlap_is_logged_and_falls_back_to_parallel(self):
+        with self.assertLogs('lib.logic', 'WARNING') as logs:
+            logic = self._make_logic('typo', on_overlap='once')
+
+        self.assertEqual(logic.on_overlap, 'parallel')
+        self.assertIn('once', logs.output[0])
 
 
 if __name__ == '__main__':

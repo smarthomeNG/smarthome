@@ -90,6 +90,16 @@ class TaskCancelled(BaseException):
 
 TaskType = typing.Literal['logic', 'item', 'method']
 
+
+class RunTrigger(typing.NamedTuple):
+    """Trigger arguments of one task run (by, source, dest, value), as queued in the run queue."""
+
+    by: str
+    source: object
+    dest: object
+    value: object
+
+
 CancelResult = typing.Literal['requested', 'not_found', 'not_cancellable']
 
 DEFAULT_RUNTIME_WARN = 120  # seconds a scheduler task may run before a warning is logged; 0 disables
@@ -586,9 +596,14 @@ class Scheduler(threading.Thread):
 
     @staticmethod
     def _task_logger(task: RunningTask) -> logging.Logger:
-        """Logger for messages about ``task``: the logic's own logger for logics, the scheduler logger otherwise."""
-        if task.task_type == 'logic':
-            return logging.getLogger(task.name)
+        """Logger for messages about ``task``, see ``_logger_for()``."""
+        return Scheduler._logger_for(task.name, task.task_type)
+
+    @staticmethod
+    def _logger_for(name: str, task_type: TaskType) -> logging.Logger:
+        """Logger for messages about task ``name``: the logic's own logger for logics, the scheduler logger otherwise."""
+        if task_type == 'logic':
+            return logging.getLogger(name)
         return logger
 
     def _check_task_runtimes(self, now: float | None = None) -> None:
@@ -1291,24 +1306,31 @@ class Scheduler(threading.Thread):
 
         The worker thread carries the task name while the task runs and 'idle' afterwards.
         A cancelled task (TaskCancelled) is logged with the task code frames it was interrupted in.
+        A logic whose run claim fails (``Logic.begin_run()``, see its ``on_overlap``) is not run; a
+        pending rerun handed back by ``Logic.end_run()`` is queued when the run ends.
         """
         thread = threading.current_thread()
-        thread.name = name
         task_type = self._task_type(obj)
-        self._running.start(
-            RunningTask(
-                thread_ident=thread.ident,
-                task_type=task_type,
-                name=name,
-                started=time.monotonic(),
-                started_at=self.shtime.now(),
-                runtime_warn=self._logic_seconds(name, obj, task_type, 'runtime_warn', self._global_runtime_warn()),
-                runtime_cancel=self._logic_seconds(name, obj, task_type, 'runtime_cancel', 0),
-                trigger=self._logic_trigger(by, source, dest, value) if task_type == 'logic' else None,
+        if task_type == 'logic' and not obj.begin_run(RunTrigger(by, source, dest, value)):
+            self._logger_for(name, task_type).debug(
+                f'{name} still running, trigger by {by} {source} not run (on_overlap: {obj.on_overlap})'
             )
-        )
+            return
+        thread.name = name
         cancelled_in = None
         try:
+            self._running.start(
+                RunningTask(
+                    thread_ident=thread.ident,
+                    task_type=task_type,
+                    name=name,
+                    started=time.monotonic(),
+                    started_at=self.shtime.now(),
+                    runtime_warn=self._logic_seconds(name, obj, task_type, 'runtime_warn', self._global_runtime_warn()),
+                    runtime_cancel=self._logic_seconds(name, obj, task_type, 'runtime_cancel', 0),
+                    trigger=self._logic_trigger(by, source, dest, value) if task_type == 'logic' else None,
+                )
+            )
             self._dispatch_task(name, obj, by, source, dest, value)
         except TaskCancelled as e:
             cancelled_in = self._task_frames(e.__traceback__)
@@ -1321,6 +1343,10 @@ class Scheduler(threading.Thread):
                 )
             elif task is not None and task.warnings_logged:
                 self._task_logger(task).notice(f'{task.name} ({task.task_type}) finished after {task.runtime:.0f} s')
+            if task_type == 'logic':
+                rerun = obj.end_run()
+                if rerun is not None:
+                    self.trigger(name, obj, prio=obj.prio, **rerun._asdict())
             thread.name = 'idle'
 
     def _dispatch_task(self, name, obj, by, source, dest, value):

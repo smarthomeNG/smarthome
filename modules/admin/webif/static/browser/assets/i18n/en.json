@@ -506,6 +506,11 @@
     "RUNTIME_CANCEL": "Runtime cancel (s)",
     "RUNTIME_CANCEL_HINT": "Seconds after which a run is cancelled automatically. Empty: never.",
     "RUNTIME_INVALID": "Must be empty or a number of seconds >= 0",
+    "ON_OVERLAP": "While running",
+    "ON_OVERLAP_HINT": "What a trigger does while this logic is still running.",
+    "ON_OVERLAP_PARALLEL": "run in parallel",
+    "ON_OVERLAP_SKIP": "skip trigger",
+    "ON_OVERLAP_RERUN_LAST": "run again afterwards with last trigger",
     "SAVED": "Saved",
     "SAVED_AND_LOADED": "Saved and loaded",
     "RENAMED": "Logic renamed"

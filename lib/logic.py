@@ -49,6 +49,8 @@ They can be used the following way: To call eg. **enable_logic(name)**, use the 
 import logging
 import os
 import shutil
+import threading
+import typing
 
 from collections import OrderedDict
 
@@ -64,9 +66,22 @@ from lib.constants import DIR_LOGICS, DIR_ETC, DIR_TPL, BASE_LOGIC, BASE_ADMIN, 
 
 from lib.item import Items
 from lib.plugin import Plugins
-from lib.scheduler import Scheduler
+from lib.scheduler import RunTrigger, Scheduler
 
 logger = logging.getLogger(__name__)
+
+
+OverlapPolicy = typing.Literal['parallel', 'skip', 'rerun_last']
+"""
+What a trigger does while the same logic is still running (logic.yaml ``on_overlap``).
+
+- ``parallel``: the run starts anyway (default)
+- ``skip``: the run is dropped
+- ``rerun_last``: the run is dropped; once the running one ends, the logic runs once more with
+  the last trigger that arrived meanwhile
+"""
+
+OVERLAP_POLICIES: tuple[OverlapPolicy, ...] = typing.get_args(OverlapPolicy)
 
 
 _logics_instance = None  # Pointer to the initialized instance of the Logics class (for use by static methods)
@@ -1097,6 +1112,10 @@ class Logic:
         self._last_run = None
         self._trigger_dict = None
         self._watch_item = []
+        self._on_overlap: OverlapPolicy = 'parallel'
+        self._run_state_lock = threading.Lock()
+        self._run_active = False
+        self._pending_run: RunTrigger | None = None
         self._conf = attributes
         self.scheduler = Logics.get_instance().scheduler
         self.__methods_to_trigger = []
@@ -1120,6 +1139,8 @@ class Logic:
                     vars(self)['_cycle'] = attributes[attribute]
                 elif attribute == 'crontab':
                     vars(self)['_crontab'] = attributes[attribute]
+                elif attribute == 'on_overlap':
+                    self._on_overlap = self._parse_on_overlap(attributes[attribute])
                 elif attribute != 'enabled':
                     vars(self)[attribute] = attributes[attribute]
             self._prio = int(self._prio)
@@ -1398,6 +1419,58 @@ class Logic:
         Is the loaded logic enabled?
         """
         return self._enabled
+
+    def _parse_on_overlap(self, value) -> OverlapPolicy:
+        """Validate an ``on_overlap`` value from logic.yaml; an invalid one is logged and replaced by 'parallel'."""
+        for policy in OVERLAP_POLICIES:
+            if str(value).strip().lower() == policy:
+                return policy
+        self.logger.warning(
+            f"Logic '{self._name}': invalid on_overlap '{value}' (allowed: {', '.join(OVERLAP_POLICIES)}), using 'parallel'"
+        )
+        return 'parallel'
+
+    @property
+    def on_overlap(self) -> OverlapPolicy:
+        """
+        Property: on_overlap
+
+        :return: what a trigger does while the logic is still running, see ``OverlapPolicy``
+        """
+        return self._on_overlap
+
+    def begin_run(self, trigger: RunTrigger) -> bool:
+        """
+        Claim a run of the logic for ``trigger``; the scheduler calls this before executing the logic.
+
+        With ``on_overlap`` 'parallel' every claim succeeds. Otherwise only one run is active at a
+        time: a claim while one is active fails, and with 'rerun_last' its ``trigger`` replaces the
+        pending one that ``end_run()`` hands back.
+
+        :return: True if the run may execute; a claimed run must be ended with ``end_run()``
+        """
+        if self._on_overlap == 'parallel':
+            return True
+        with self._run_state_lock:
+            if self._run_active:
+                if self._on_overlap == 'rerun_last':
+                    self._pending_run = trigger
+                return False
+            self._run_active = True
+            return True
+
+    def end_run(self) -> RunTrigger | None:
+        """
+        End a run claimed by ``begin_run()``.
+
+        :return: the trigger to run the logic with next ('rerun_last' with a trigger pending), else None
+        """
+        if self._on_overlap == 'parallel':
+            return None
+        with self._run_state_lock:
+            self._run_active = False
+            pending, self._pending_run = self._pending_run, None
+            return pending
 
     def last_run(self):
         """

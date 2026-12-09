@@ -47,7 +47,8 @@ Konfiguration findet und die meisten davon selbst durchführt.
 
     - **Laufende Tasks**: Der Scheduler erfasst die Laufzeit von Logiken, Item-Zyklen und Plugin-Schedulern. Läuft
       ein Task zu lange, wird eine Warnung geloggt (``runtime_warn``), der Stacktrace auf DEBUG. Logiken können in
-      der Admin-GUI oder automatisch (``runtime_cancel``) abgebrochen werden.
+      der Admin-GUI oder automatisch (``runtime_cancel``) abgebrochen werden. Mit ``on_overlap`` startet eine
+      Logik nicht mehrfach gleichzeitig.
       (Siehe auch :doc:`Admin-GUI/Threads </admin/threads>`)
 
     - **Datenbank**: Die Datenbank-Schicht unterstützt PostgreSQL mit TimescaleDB, ist robuster gegen
