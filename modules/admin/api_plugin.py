@@ -53,6 +53,15 @@ def ensure_plugin_yaml_backup(config_filename: str, logger) -> None:
         logger.warning('Created a backup copy of plugin.yaml ({})'.format(backup))
 
 
+def section_to_save(config: dict) -> dict:
+    """
+    *config* without the runtime annotations GET /api/plugins/config adds to a
+    section (``_loaded``, ``_meta``, ... - every key starting with '_'), so a
+    client sending a fetched section back unchanged doesn't persist them.
+    """
+    return {key: value for key, value in config.items() if not str(key).startswith('_')}
+
+
 class PluginController(RESTResource):
     def __init__(self, module, jwt_secret=False):
         self._sh = module._sh
@@ -195,7 +204,7 @@ class PluginController(RESTResource):
                 ),
             }
         else:
-            config = params.get('config', {})
+            config = section_to_save(params.get('config', {}))
             # If another section already configures the same plugin_name, this
             # is a multi-instance setup - set instance to the new section name.
             # id is already guaranteed unique (checked above), so this can't
@@ -351,7 +360,7 @@ class PluginController(RESTResource):
                 self.logger.debug('update: params = {}'.format(params))
                 if params.get('config', {}).get('plugin_enabled', None):
                     del params['config']['plugin_enabled']
-                plugin_conf[id] = params.get('config', {})
+                plugin_conf[id] = section_to_save(params.get('config', {}))
                 shyaml.yaml_save_roundtrip(config_filename, plugin_conf, False)
                 response = {'result': 'ok'}
         elif action in ['start', 'stop']:
