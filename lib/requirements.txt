@@ -18,7 +18,7 @@ holidays>=0.59
 
 # lib.daemon:
 psutil>=6.1.1,<8.0.0
-portalocker>=3.2.0,<4.0.0
+portalocker>=4.0.0,<5
 
 # lib.network, lib.shpypi:
 #most recent version is 2.31.0 as of May 22nd, 2023 all prior versions have an unintended leak of Proxy-Authorization header

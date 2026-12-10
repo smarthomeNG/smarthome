@@ -168,7 +168,7 @@ reportUnboundVariable = "error"
 #     "python-dateutil>=2.9.0",
 #     "holidays>=0.59",
 #     "psutil>=6.1.1,<8.0.0",
-#     "portalocker>=3.2.0,<4.0.0",
+#     "portalocker>=4.0.0,<5",
 #     "requests>=2.31.0",
 #     "netifaces2",
 #     "xmltodict",
