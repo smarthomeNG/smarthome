@@ -122,7 +122,7 @@ class LoggersController(RESTResource):
 
     def set_handlers(self, logger_name, handler_names):
 
-        handlerlist = handler_names.split(',')
+        handlerlist = [hn for hn in handler_names.split(',') if hn]
 
         logger = logging.getLogger(logger_name)
         self.logger.info(f"set_handlers: logger='{logger_name}', new handlers={handlerlist})")
