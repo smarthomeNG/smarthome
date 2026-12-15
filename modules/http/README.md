@@ -171,7 +171,9 @@ The documentation will tell you how to expose parts of your python code to be av
 ### Methods for implementing a web interface
 
 #### get_local_ip_address()
-Returns the ip address under which the web interface is listening.
+Returns the local IP address used to reach the web interface. When the HTTP
+module is bound to `0.0.0.0`, this is the address of the outgoing network
+interface; the module continues listening on all interfaces.
 
 #### get_local_hostname()
 Returns the hostname (with domain) under which the web interface is listening.

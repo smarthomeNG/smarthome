@@ -119,6 +119,7 @@ class Http(Module):
             self._hashed_password = self._parameters['hashed_password']
             self._realm = 'shng_http_webif'
             self._ip = self._parameters['ip']
+            self._local_ip = None
             self._port = self._parameters['port']
             self._tls_port = self._parameters['tls_port']
 
@@ -601,20 +602,19 @@ class Http(Module):
         """
         import socket
 
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        connected = False
-        count = 0
-        while (not connected) and (count < self._connectionretries):
-            try:
-                s.connect(('10.10.10.10', 80))
-                connected = True
-            except OSError:
-                count += 1
-                self.logger.debug(f'Network access issue. Retry {count}/{self._connectionretries}')
-                time.sleep(5)
-        if connected:
-            return s.getsockname()[0]
-        else:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            connected = False
+            count = 0
+            while (not connected) and (count < self._connectionretries):
+                try:
+                    s.connect(('10.10.10.10', 80))
+                    connected = True
+                except OSError:
+                    count += 1
+                    self.logger.debug(f'Network access issue. Retry {count}/{self._connectionretries}')
+                    time.sleep(5)
+            if connected:
+                return s.getsockname()[0]
             try:
                 s.connect(('127.0.0.1', 80))
                 self.logger.info('Network access not possible, using local ip 127.0.0.1')
@@ -630,11 +630,16 @@ class Http(Module):
 
     def get_local_ip_address(self):
         """
-        Returns the local ip address under which the webinterface can be reached
+        Returns the local ip address under which the webinterface can be reached.
+        For a wildcard bind, this resolves and caches the address of the outgoing interface.
 
         :return: ip address
         :rtype: str
         """
+        if self._ip == '0.0.0.0':
+            if self._local_ip is None:
+                self._local_ip = self._get_local_ip_address() or '127.0.0.1'
+            return self._local_ip
         return self._ip
 
     def get_local_hostname(self):
