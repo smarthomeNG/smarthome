@@ -9,7 +9,10 @@ convention as test_api_items.py.
 
 Coverage
 --------
-Stream tokens: mint/consume, single-use, expiry.
+Stream tokens: mint/consume, single-use, expiry, client id carried through.
+Stream lifecycle: idle streams emit keepalive comments, a new stream of a
+    client evicts that client's older streams, streams without client id
+    and streams of other clients are left alone.
 Item subscriptions: add registers a real method trigger, remove
     deregisters it, a fired trigger enqueues the expected event shape.
 Series subscriptions: add/remove bookkeeping, due-series polling enqueues
@@ -42,6 +45,7 @@ import lib.config
 import lib.item.item
 import lib.item.items
 from lib.item.items import Items
+import modules.admin.api_stream as api_stream
 from modules.admin.api_stream import StreamController
 from tests.mock.core import MockSmartHome
 
@@ -100,17 +104,78 @@ class TestStreamTokens(_Base):
     def test_minted_token_is_consumable_once(self):
         token = self.controller._mint_stream_token()
 
-        self.assertTrue(self.controller._consume_stream_token(token))
-        self.assertFalse(self.controller._consume_stream_token(token))
+        self.assertEqual(self.controller._consume_stream_token(token), (True, None))
+        self.assertEqual(self.controller._consume_stream_token(token), (False, None))
 
     def test_unknown_token_is_rejected(self):
-        self.assertFalse(self.controller._consume_stream_token('does-not-exist'))
+        self.assertEqual(self.controller._consume_stream_token('does-not-exist'), (False, None))
 
     def test_expired_token_is_rejected(self):
         token = self.controller._mint_stream_token()
-        self.controller._stream_tokens[token] = time.time() - 1
+        self.controller._stream_tokens[token] = (time.time() - 1, None)
 
-        self.assertFalse(self.controller._consume_stream_token(token))
+        self.assertEqual(self.controller._consume_stream_token(token), (False, None))
+
+    def test_token_carries_client_id(self):
+        token = self.controller._mint_stream_token('page-1')
+
+        self.assertEqual(self.controller._consume_stream_token(token), (True, 'page-1'))
+
+
+class TestStreamLifecycle(_Base):
+    KEEPALIVE = ': keepalive\n\n'
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (('SERIES_POLL_INTERVAL', 0.01), ('STREAM_KEEPALIVE_INTERVAL', 0)):
+            patcher = patch.object(api_stream, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _open(self, client_id=None):
+        """Open a stream generator and consume its initial 'connection' event."""
+        gen = self.controller._stream_generator(client_id)
+        self.assertIn('event: connection', next(gen))
+        self.addCleanup(gen.close)
+        return gen
+
+    def test_idle_stream_emits_keepalive_comment(self):
+        gen = self._open()
+
+        self.assertEqual(next(gen), self.KEEPALIVE)
+
+    def test_new_stream_of_same_client_ends_the_older_one(self):
+        old = self._open('page-1')
+        self._open('page-1')
+
+        with self.assertRaises(StopIteration):
+            next(old)
+        self.assertEqual(len(self.controller._streams), 1)
+
+    def test_evicted_stream_releases_its_item_triggers(self):
+        item = _item(self.sh, 'a.b')
+        old = self._open('page-1')
+        (entry,) = self.controller._streams.values()
+        self.controller._add_item_subscription(entry, 'a.b')
+        self._open('page-1')
+
+        with self.assertRaises(StopIteration):
+            next(old)
+        self.assertEqual(item._Item__methods_to_trigger, [])
+
+    def test_streams_of_other_clients_are_kept(self):
+        first = self._open('page-1')
+        self._open('page-2')
+
+        self.assertEqual(next(first), self.KEEPALIVE)
+        self.assertEqual(len(self.controller._streams), 2)
+
+    def test_streams_without_client_id_are_kept(self):
+        first = self._open()
+        self._open()
+
+        self.assertEqual(next(first), self.KEEPALIVE)
+        self.assertEqual(len(self.controller._streams), 2)
 
 
 class TestItemSubscriptions(_Base):

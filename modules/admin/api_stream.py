@@ -35,6 +35,8 @@ from .rest import ApiDoc, ApiParam, RESTResource
 
 STREAM_TOKEN_TTL = 30  # seconds a minted stream token stays valid/unused
 SERIES_POLL_INTERVAL = 1.0  # generator wakeup cadence for checking due series polls
+STREAM_KEEPALIVE_INTERVAL = 15.0  # seconds of silence after which a stream writes an SSE comment
+MAX_CLIENT_ID_LENGTH = 64
 
 
 class StreamController(RESTResource):
@@ -49,6 +51,11 @@ class StreamController(RESTResource):
     this request; the single-use token is the credential instead. The
     connection has no subscriptions until the client PATCHes them in via
     ``PATCH /api/stream/{connectionId}``.
+
+    A stream only notices that its client is gone when a write fails, so idle
+    streams write a keepalive comment every ``STREAM_KEEPALIVE_INTERVAL``
+    seconds. A client may pass a ``client`` id when minting the token; opening
+    a stream ends every older stream of the same client id.
     """
 
     REST_map = {'PATCH': 'edit'}
@@ -79,13 +86,14 @@ class StreamController(RESTResource):
             token_valid, error_text = self.REST_test_jwt_token()
             if not token_valid:
                 raise cherrypy.HTTPError(401, error_text)
-            return json.dumps({'token': self._mint_stream_token()})
+            client_id = str(params.get('client') or '')[:MAX_CLIENT_ID_LENGTH] or None
+            return json.dumps({'token': self._mint_stream_token(client_id)})
 
-        token = params.get('token', '')
-        if not self._consume_stream_token(token):
+        token_valid, client_id = self._consume_stream_token(params.get('token', ''))
+        if not token_valid:
             raise cherrypy.HTTPError(401, 'Invalid or expired stream token')
 
-        return self._stream_generator()
+        return self._stream_generator(client_id)
 
     read.expose_resource = True
     read.authentication_needed = False
@@ -95,6 +103,14 @@ class StreamController(RESTResource):
             method='get',
             path='/stream/token',
             tags=['stream'],
+            params=[
+                ApiParam(
+                    name='client',
+                    location='query',
+                    required=False,
+                    description='Client id; opening a stream ends all older streams of the same id',
+                )
+            ],
             response_example='{"token": "<stream token>"}',
         ),
         ApiDoc(
@@ -180,16 +196,18 @@ class StreamController(RESTResource):
     ]
 
     # Stream tokens
-    def _mint_stream_token(self):
+    def _mint_stream_token(self, client_id=None):
+        """Return a single-use token that opens a stream for *client_id* (``None``: anonymous)."""
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._stream_tokens[token] = time.time() + STREAM_TOKEN_TTL
+            self._stream_tokens[token] = (time.time() + STREAM_TOKEN_TTL, client_id)
         return token
 
     def _consume_stream_token(self, token):
+        """Invalidate *token*; return ``(valid, client_id)``."""
         with self._lock:
-            expiry = self._stream_tokens.pop(token, None)
-        return expiry is not None and expiry >= time.time()
+            expiry, client_id = self._stream_tokens.pop(token, (None, None))
+        return (expiry is not None and expiry >= time.time()), client_id
 
     # Subscriptions
     def _make_item_trigger(self, q):
@@ -303,15 +321,24 @@ class StreamController(RESTResource):
 
     # The SSE connection itself
     @staticmethod
-    def _new_entry():
+    def _new_entry(client_id=None):
         """
         Return the bookkeeping for one SSE connection.
 
         ``queue`` holds events for the client, ``triggers`` maps item path to
         ``(item, callback)``, ``series`` maps sid to its poll parameters,
-        ``pending_items`` holds paths requested before item definitions were loaded.
+        ``pending_items`` holds paths requested before item definitions were loaded,
+        ``client_id`` groups the streams of one client and ``stop`` ends the
+        stream's generator.
         """
-        return {'queue': queue.Queue(), 'triggers': {}, 'series': {}, 'pending_items': set()}
+        return {
+            'queue': queue.Queue(),
+            'triggers': {},
+            'series': {},
+            'pending_items': set(),
+            'client_id': client_id,
+            'stop': threading.Event(),
+        }
 
     def _format_event(self, event_type, data):
         return f'event: {event_type}\ndata: {json.dumps(data, default=str)}\n\n'
@@ -331,31 +358,47 @@ class StreamController(RESTResource):
             f'{len(entry["series"])} series subscription(s)'
         )
 
-    def _stream_generator(self):
+    def _stream_generator(self, client_id=None):
+        """
+        Register a stream for *client_id* and return its SSE body generator.
+
+        Older streams of the same non-``None`` *client_id* are told to stop.
+        """
         cherrypy.response.headers['Content-Type'] = 'text/event-stream'
         cherrypy.response.headers['Cache-Control'] = 'no-cache'
         cherrypy.response.headers['X-Accel-Buffering'] = 'no'
         cherrypy.response.stream = True
 
         connection_id = str(uuid.uuid4())
-        entry = self._new_entry()
+        entry = self._new_entry(client_id)
         q = entry['queue']
         with self._lock:
+            if client_id is not None:
+                for old in self._streams.values():
+                    if old['client_id'] == client_id:
+                        old['stop'].set()
+                        old['queue'].put(None)
             self._streams[connection_id] = entry
         self.logger.info(f'Stream {connection_id}: opened')
 
         def _generate():
             try:
                 yield self._format_event('connection', {'connectionId': connection_id})
-                # without this check, only client disconnect ends the loop - cheroot's shutdown join() has no timeout.
-                while self._sh.alive:
+                last_write = time.monotonic()
+                # without the alive check, only client disconnect ends the loop - cheroot's shutdown join() has no timeout.
+                while self._sh.alive and not entry['stop'].is_set():
                     try:
                         event = q.get(timeout=SERIES_POLL_INTERVAL)
-                        yield self._format_event(event['type'], event)
                     except queue.Empty:
-                        pass
+                        event = None
+                    if event is not None:
+                        yield self._format_event(event['type'], event)
+                        last_write = time.monotonic()
                     self._resolve_pending_items(connection_id)
                     self._poll_due_series(connection_id, q)
+                    if time.monotonic() - last_write >= STREAM_KEEPALIVE_INTERVAL:
+                        yield ': keepalive\n\n'
+                        last_write = time.monotonic()
             finally:
                 self._cleanup_stream(connection_id)
 
