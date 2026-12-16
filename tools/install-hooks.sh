@@ -71,8 +71,13 @@ if $INSTALL_CORE; then
     fi
 
     chmod +x "$SHNG_HOOKS_DIR/pre-commit" "$SHNG_HOOKS_DIR/pre-push"
-    git -C "$SHNG_DIR" config core.hooksPath .githooks
-    echo "  git config core.hooksPath .githooks  → done"
+    CURRENT_HOOKS_PATH="$(git -C "$SHNG_DIR" config --get core.hooksPath)"
+    if [ -n "$CURRENT_HOOKS_PATH" ] && [ "$CURRENT_HOOKS_PATH" != ".githooks" ]; then
+        echo "  core.hooksPath is $CURRENT_HOOKS_PATH (custom) → kept; it must chain to .githooks"
+    else
+        git -C "$SHNG_DIR" config core.hooksPath .githooks
+        echo "  git config core.hooksPath .githooks  → done"
+    fi
     echo "  hooks: pre-commit (format + lint gate), pre-push (version + pytest gate)"
 
     # Remove legacy post-commit if still present
