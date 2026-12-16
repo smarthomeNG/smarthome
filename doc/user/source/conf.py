@@ -168,6 +168,8 @@ exclude_patterns = [
     '**/._*md',
     '**/.pytest*',
     '**/node_modules/**',
+    '**/AGENTS.md',
+    'plugins/*/sample_config/**',
     'libsrc/**',
 ]
 

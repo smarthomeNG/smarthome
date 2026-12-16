@@ -100,3 +100,6 @@ Thumbs.db
 !/pyproject.toml
 
 /dev/matter
+
+# personal Claude Code instructions (the shared ones are in AGENTS.md)
+/CLAUDE.local.md

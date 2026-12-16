@@ -9,9 +9,8 @@ Hinweise für erfahrenere Entwickler sind gesondert markiert:
 > Diese Kästen enthalten Hintergrundinformationen, die für Einsteiger zunächst nicht relevant sind.
 
 > **📐 Hintergrund:** Die Designentscheidungen, die diesem Leitfaden zugrunde liegen, sind in
-> [`DESIGNPHILOSOPHIE.md`](DESIGNPHILOSOPHIE.md) (was SmartHomeNG architektonisch ausmacht) und
-> [`ENTWICKLUNGSRICHTLINIEN.md`](ENTWICKLUNGSRICHTLINIEN.md) (verbindliche Leitplanken für Kern- und
-> Plugin-Entwicklung, insb. zu optionalen Lifecycle-Hooks) festgehalten.
+> [`doc/dev/DESIGNPHILOSOPHIE.md`](doc/dev/DESIGNPHILOSOPHIE.md) (was SmartHomeNG architektonisch ausmacht)
+> festgehalten.
 
 ---
 
@@ -30,6 +29,7 @@ Hinweise für erfahrenere Entwickler sind gesondert markiert:
 9. [MqttPlugin — Erweiterung für MQTT-Geräte](#9-mqttplugin--erweiterung-für-mqtt-geräte)
 10. [SmartDevicePlugin — Erweiterung für Geräteprotokolle](#10-smartdeviceplugin--erweiterung-für-geräteprotokolle)
 11. [Checkliste vor dem ersten Push](#11-checkliste-vor-dem-ersten-push)
+12. [Code-Qualität: Hooks und CI](#12-code-qualität-hooks-und-ci)
 
 ---
 
@@ -58,7 +58,7 @@ Beim Kopieren eines Beispiels nach `plugins/mein_plugin/`:
 
 ## 1. Voraussetzungen
 
-- Python 3.10 oder höher
+- Python 3.11 oder höher
 - Eine lauffähige SmartHomeNG-Installation (für manuelle Tests)
 - Das Plugins-Repository als Unterverzeichnis `plugins/` im SmartHomeNG-Wurzelverzeichnis
 
@@ -67,7 +67,9 @@ Für die automatisierten Tests (empfohlen):
 ```bash
 # Einmalig: virtuelle Umgebung anlegen und abhängige Pakete installieren
 python3 -m venv venvs/shng
-venvs/shng/bin/pip install -r requirements/test.txt
+venvs/shng/bin/pip install -r tests/requirements.txt
+venvs/shng/bin/python tools/build_requirements.py
+venvs/shng/bin/pip install -r requirements/base.txt
 
 # Tests ausführen
 venvs/shng/bin/pytest
@@ -75,10 +77,10 @@ venvs/shng/bin/pytest
 
 > **💡 Hinweis für erfahrene Python-Entwickler**  
 > SmartHomeNG verwendet `tox.ini` für die Testablaufkonfiguration. `testpaths` ist auf
-> `tests plugins` gesetzt, `--ignore-glob=plugins/*/_pv_*` überspringt alte Plugin-Versionen.
+> `tests plugins dev` gesetzt, `--ignore-glob=plugins/*/_pv_*` überspringt alte Plugin-Versionen.
 > Code-Qualität wird mit `ruff` (Regeln E + F) geprüft — Konfiguration in `pyproject.toml`.
-> Git-Hooks in `.githooks/` automatisieren ruff und pytest nach jedem Commit und blockieren
-> Pushes bei Fehlern. Aktivierung: `tools/install-hooks.sh`.
+> Optionale Git-Hooks formatieren und prüfen bei jedem Commit mit ruff und prüfen vor jedem Push
+> Versionsnummern und Tests (siehe Abschnitt 12). Aktivierung: `tools/install-hooks.sh`.
 
 ---
 
@@ -296,8 +298,7 @@ Das ist eine *Methodenreferenz* — keine Klammer, kein Aufruf. SmartHomeNG spei
 
 ```python
 def update_item(self, item, caller=None, source=None, dest=None):
-    # Immer zuerst den Basis-Handler aufrufen (behandelt das Pause-Item)
-    if self.alive and caller != self.get_shortname():
+    if self.alive and caller != self.get_fullname():
         befehl = self.get_item_config(item).get('befehl')
         wert = item()   # aktueller Wert des Items
         self.logger.debug(f'Item {item.property.path} → {wert} (Befehl: {befehl})')
@@ -310,8 +311,11 @@ def update_item(self, item, caller=None, source=None, dest=None):
 - `source` — optionale Quelle der Änderung
 - `dest` — optionales Ziel
 
-**Warum `caller != self.get_shortname()`?**  
+**Warum `caller != self.get_fullname()`?**  
 Wenn das Plugin selbst einen Item-Wert setzt (z. B. nach einer Geräte-Antwort), würde `update_item` sonst erneut aufgerufen — eine Endlosschleife. Durch diesen Check werden nur externe Änderungen verarbeitet.
+`get_fullname()` liefert den Kurznamen plus ggf. den Instanznamen: bei Multi-Instanz-Plugins ignoriert so jede
+Instanz nur ihre eigenen Schreibzugriffe, nicht die der anderen Instanzen. Das Plugin muss Item-Werte daher
+auch mit `self.get_fullname()` als Caller setzen.
 
 > **💡 Hinweis für erfahrene Python-Entwickler**  
 > `SmartPlugin.update_item()` enthält bereits eine Behandlung für das Pause-Item und
@@ -344,8 +348,7 @@ def unparse_item(self, item):
 `remove_item()` **nicht** überschreiben — diese Methode ist Teil des generischen Kern-Vertrags
 (`add_item`/`remove_item`) und ruft `unparse_item()` bereits an der richtigen Stelle auf. Aktuell wird
 das beim Entladen eines Plugins (`unload_plugin`) für jedes registrierte Item ausgelöst — perspektivisch
-auch beim Löschen einzelner Items zur Laufzeit. Details zum dahinterliegenden additiven-Hook-Vertrag:
-siehe [`ENTWICKLUNGSRICHTLINIEN.md`](ENTWICKLUNGSRICHTLINIEN.md).
+auch beim Löschen einzelner Items zur Laufzeit.
 
 ---
 
@@ -358,7 +361,7 @@ def poll_device(self):
     """Wird zyklisch aufgerufen, wenn per scheduler_add registriert."""
     aktueller_wert = self._lese_vom_geraet()
     for item in self.get_item_list():
-        item(aktueller_wert, self.get_shortname())
+        item(aktueller_wert, self.get_fullname())
 ```
 
 ### Scheduler verwalten
@@ -374,8 +377,8 @@ self.scheduler_remove('abfrage')
 ### Item-Werte setzen
 
 ```python
-# Item-Wert setzen (der zweite Parameter ist der "caller" — immer Plugin-Name angeben)
-item(neuer_wert, self.get_shortname())
+# Item-Wert setzen (der zweite Parameter ist der "caller" — immer self.get_fullname() angeben)
+item(neuer_wert, self.get_fullname())
 ```
 
 ### Logging
@@ -406,9 +409,9 @@ plugin:
         de: 'Mein Plugin — steuert Gerät XY'
         en: 'My Plugin — controls device XY'
     maintainer: IhrName
-    state: develop                   # develop | ready | deprecated
+    state: develop                   # develop | ready | deprecated | defunct (qa-passed setzt nur das Core-Team)
     version: 1.0.0                   # muss mit PLUGIN_VERSION übereinstimmen
-    sh_minversion: '1.9.0'
+    sh_minversion: '2.0.0'
     multi_instance: False            # muss mit ALLOW_MULTIINSTANCE übereinstimmen
     classname: MeinPlugin            # muss mit dem Klassennamen übereinstimmen
 
@@ -612,6 +615,7 @@ class MeinMqttPlugin(MqttPlugin):
             return self.update_item
 
     def update_item(self, item, caller=None, source=None, dest=None):
+        # MqttPlugins Default-Handler setzt Item-Werte mit get_shortname() als Caller
         if self.alive and caller != self.get_shortname():
             topic = self.get_item_config(item).get('topic')
             # Item-Wert auf das MQTT-Topic veröffentlichen
@@ -792,7 +796,7 @@ Vor dem ersten Commit ins Plugin-Repository alle Punkte abhaken:
 - [ ] `run()` setzt `self.alive = True`
 - [ ] `stop()` setzt `self.alive = False`
 - [ ] Alle in `run()` angelegten Scheduler werden in `stop()` entfernt
-- [ ] `update_item` enthält den `caller != self.get_shortname()`-Guard
+- [ ] `update_item` enthält den `caller != self.get_fullname()`-Guard (MqttPlugin: `get_shortname()`, siehe Abschnitt 9)
 - [ ] Falls das Plugin eigene Item-Datenstrukturen jenseits von `add_item()` pflegt: `unparse_item()`
   überschrieben, inkl. `super().unparse_item()`-Aufruf (nicht `remove_item()` überschreiben)
 
@@ -815,34 +819,36 @@ Details zu den einzelnen Checks und zur Bypass-Option: → Abschnitt 12.
 
 ---
 
-## 12. Code-Qualitäts-Gates: Hooks und CI
+## 12. Code-Qualität: Hooks und CI
 
-SmartHomeNG setzt auf ein zweistufiges Sicherheitsnetz aus lokalen Git-Hooks und GitHub Actions CI.
+Lokale Git-Hooks und GitHub Actions prüfen Formatierung, Lint, Versionsnummern und Tests. Die Hooks sind
+optional, die CI-Ergebnisse informieren: über den Merge eines PR entscheiden die Maintainer.
 
 | Zeitpunkt      | Hook / CI              | Was passiert                                                        |
 |----------------|------------------------|---------------------------------------------------------------------|
-| `git commit`   | pre-commit             | Staged `.py`-Dateien werden mit `ruff format` formatiert (auto) und mit `ruff check` geprüft (Hard Gate) |
-| `git push`     | pre-push               | `pytest` läuft vollständig (Hard Gate)                              |
-| Pull Request   | GitHub Actions         | ruff + pytest in CI — Ergebnis ist verpflichtend                    |
+| `git commit`   | pre-commit (optional)  | Staged `.py`-Dateien werden mit `ruff format` formatiert (auto) und mit `ruff check` geprüft |
+| `git push`     | pre-push (optional)    | Versionsnummern (`tools/check_versions.py`), dann `pytest`          |
+| Pull Request   | GitHub Actions         | `ruff check` + `pytest` auf allen unterstützten Python-Versionen    |
 
 ### Was die Hooks konkret tun
 
 **pre-commit**
 
-Nur **gestaged** Dateien (`.py`) werden verarbeitet. Ablauf:
+Nur **gestagte** Dateien (`.py`) werden verarbeitet. Ablauf:
 
 1. `ruff format` formatiert die Dateien automatisch und legt die Änderungen nach.
    Kein manuelles `git add` nötig — das übernimmt der Hook.
 2. `ruff check` prüft dieselben Dateien. Gibt es Lint-Fehler, wird der Commit abgebrochen
    und die betroffenen Stellen werden aufgelistet.
 
-**pre-push** (shng core)
+**pre-push**
 
-`pytest tests/` läuft vollständig. Ein fehlschlagender Test blockiert den Push.
+1. `tools/check_versions.py` prüft die Versionsnummern der geänderten Komponenten gegen die Regeln in
+   [`doc/dev/public_api.md`](doc/dev/public_api.md). Bewusste Ausnahmen: eine Zeile
+   `no-version-bump: <plugin>` bzw. `no-version-bump: core` in einer Commit-Message des Push-Bereichs.
+2. `pytest` läuft: im core `tests/`, im Plugins-Repo die komplette Plugin-Testsuite.
 
-**pre-push** (plugins, opt-in)
-
-`pytest` läuft aus dem Plugin-Verzeichnis. Ein fehlschlagender Test blockiert den Push.
+Ein Fehler in einem der beiden Schritte blockiert den Push.
 
 ### Hooks installieren
 
@@ -863,27 +869,16 @@ Für den **core** wird `git config core.hooksPath .githooks` gesetzt — die Hoo
 versioniert im Repo unter `.githooks/`.
 
 Für **plugins** werden die Hooks direkt in `.git/hooks/` des Plugin-Repos geschrieben.
-Das Plugin-Repo versioniert keine Hooks; sie sind vollständig **opt-in**.
+Das Plugin-Repo versioniert keine Hooks; nach einem Update `tools/install-hooks.sh` erneut ausführen.
 
-### Bypass (nur im Notfall)
+### Hooks überspringen
 
 ```bash
 git commit --no-verify    # überspringt pre-commit (Format + Lint)
-git push --no-verify      # überspringt pre-push (Tests)
+git push --no-verify      # überspringt pre-push (Versionen + Tests)
 ```
 
-**Achtung:** Die CI-Checks in GitHub Actions laufen immer — auch wenn die Hooks lokal
-übersprungen wurden. Lint-Fehler oder fehlschlagende Tests blockieren den Merge des PR.
-
-### Plugins: opt-in und CI
-
-Im Plugins-Repo sind Hooks optional. Wer ohne Hooks arbeiten möchte, kann das tun —
-die CI-Prüfung ist trotzdem verbindlich. Wer die Hooks installieren möchte:
-
-```bash
-# Im shng-Verzeichnis:
-tools/install-hooks.sh
-```
+Die CI-Prüfungen in GitHub Actions laufen trotzdem und zeigen Lint-Fehler und fehlschlagende Tests im PR an.
 
 ---
 
