@@ -392,6 +392,51 @@ class TestPrePushRanges(GitRepoTestCase):
         self.assertEqual([(fork, head)], self.tool.pre_push_ranges(self.repo, self.line(head, 'f' * 40)))
 
 
+class TestPrePushRangesWithUpstream(GitRepoTestCase):
+    """A fork checkout: origin = own fork, upstream = smarthomeNG, whose develop/master are published."""
+
+    ZERO = '0' * 40
+
+    def setUp(self):
+        super().setUp()
+        self.git('remote', 'add', 'origin', 'git@github.com:someone/plugins.git')
+        self.git('remote', 'add', 'upstream', 'https://github.com/smarthomeNG/plugins.git')
+        self.published = self.commit({'a': '1\n'})
+        self.git('update-ref', 'refs/remotes/upstream/develop', self.published)
+
+    def line(self, local_sha, remote_sha, ref='refs/heads/work'):
+        return f'{ref} {local_sha} {ref} {remote_sha}\n'
+
+    def test_push_to_the_fork_is_checked_from_the_published_develop(self):
+        fork_tip = self.commit({'a': '2\n'})
+        head = self.commit({'a': '3\n'})
+        ranges = self.tool.pre_push_ranges(self.repo, self.line(head, fork_tip), push_remote='origin')
+        self.assertEqual([(self.published, head)], ranges)
+
+    def test_new_branch_on_the_fork_is_checked_from_the_published_develop(self):
+        self.git('update-ref', 'refs/remotes/origin/develop', self.commit({'a': '2\n'}))
+        head = self.commit({'a': '3\n'})
+        ranges = self.tool.pre_push_ranges(self.repo, self.line(head, self.ZERO), push_remote='origin')
+        self.assertEqual([(self.published, head)], ranges)
+
+    def test_push_to_upstream_develop_is_checked_from_its_published_tip(self):
+        head = self.commit({'a': '2\n'})
+        line = self.line(head, self.published, 'refs/heads/develop')
+        self.assertEqual([(self.published, head)], self.tool.pre_push_ranges(self.repo, line, push_remote='upstream'))
+
+    def test_push_to_an_upstream_feature_branch_is_checked_from_the_published_develop(self):
+        branch_tip = self.commit({'a': '2\n'})
+        head = self.commit({'a': '3\n'})
+        ranges = self.tool.pre_push_ranges(self.repo, self.line(head, branch_tip), push_remote='upstream')
+        self.assertEqual([(self.published, head)], ranges)
+
+    def test_push_by_url_is_recognized_as_upstream(self):
+        head = self.commit({'a': '2\n'})
+        line = self.line(head, self.published, 'refs/heads/master')
+        url = 'git@github.com:smarthomeNG/plugins.git'
+        self.assertEqual([(self.published, head)], self.tool.pre_push_ranges(self.repo, line, push_remote=url))
+
+
 class TestFix(GitRepoTestCase):
     """--fix writes the version bump the check demands into plugin.yaml and PLUGIN_VERSION."""
 
@@ -575,6 +620,38 @@ class TestCommandLine(GitRepoTestCase):
             )
         self.assertEqual(1, code)
         self.assertIn('ERROR foo: version 1.0.0 not bumped', out)
+
+    def pre_push(self, line, remote):
+        with unittest.mock.patch('sys.stdin', io.StringIO(line)):
+            return self.run_main(
+                'plugins',
+                '--repo',
+                self.repo,
+                '--from-pre-push',
+                '--push-remote',
+                remote,
+                '--core-version',
+                'v2.0.0-dev.1',
+            )
+
+    def test_one_bump_covers_every_fork_push_until_the_change_lands_upstream(self):
+        self.git('remote', 'add', 'upstream', 'git@github.com:smarthomeNG/plugins.git')
+        published = self.commit(self.plugin_files('1.0.0'))
+        self.git('update-ref', 'refs/remotes/upstream/develop', published)
+        fork_tip = self.commit({**self.plugin_files('1.0.1'), 'foo/x.py': 'x = 1\n'})
+        refix = self.commit({'foo/x.py': 'x = 2\n'})
+        code, out = self.pre_push(f'refs/heads/work {refix} refs/heads/work {fork_tip}\n', 'origin')
+        self.assertEqual((0, ''), (code, out))
+
+    def test_a_fix_after_landing_upstream_needs_a_new_bump(self):
+        self.git('remote', 'add', 'upstream', 'git@github.com:smarthomeNG/plugins.git')
+        self.commit(self.plugin_files('1.0.0'))
+        landed = self.commit({**self.plugin_files('1.0.1'), 'foo/x.py': 'x = 1\n'})
+        self.git('update-ref', 'refs/remotes/upstream/develop', landed)
+        refix = self.commit({'foo/x.py': 'x = 2\n'})
+        code, out = self.pre_push(f'refs/heads/develop {refix} refs/heads/develop {landed}\n', 'upstream')
+        self.assertEqual(1, code)
+        self.assertIn('ERROR foo: version 1.0.1 not bumped', out)
 
     def test_from_pre_push_with_nothing_to_check_succeeds(self):
         with unittest.mock.patch('sys.stdin', io.StringIO('')):

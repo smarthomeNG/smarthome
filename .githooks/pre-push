@@ -30,7 +30,7 @@ echo "── pre-push gate (shng) ───────────────�
 echo "  checking version numbers (doc/dev/public_api.md) ..."
 echo ""
 
-if ! printf '%s\n' "$REFS" | "$PYTHON" tools/check_versions.py core --from-pre-push; then
+if ! printf '%s\n' "$REFS" | "$PYTHON" tools/check_versions.py core --from-pre-push --push-remote "$1"; then
     echo ""
     echo "==> PUSH REJECTED: version numbers do not follow semver."
     echo ""

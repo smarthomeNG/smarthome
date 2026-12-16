@@ -177,7 +177,7 @@ echo ""
 CHECK="${SHNG_DIR}/tools/check_versions.py"
 if [ ! -f "\$CHECK" ]; then
     echo "  WARNING: \$CHECK not found (shng checkout without it) - version check skipped"
-elif ! printf '%s\n' "\$REFS" | "\$PYTHON" "\$CHECK" plugins --repo "\$PLUGINS_DIR" --core-dir "${SHNG_DIR}" --from-pre-push; then
+elif ! printf '%s\n' "\$REFS" | "\$PYTHON" "\$CHECK" plugins --repo "\$PLUGINS_DIR" --core-dir "${SHNG_DIR}" --from-pre-push --push-remote "\$1"; then
     echo ""
     echo "==> PUSH REJECTED: plugin versions do not follow semver."
     echo ""

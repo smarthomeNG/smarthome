@@ -104,9 +104,17 @@ Per commit or change set:
 
 ## Enforcement
 
-`tools/check_versions.py` checks the version numbers; the pre-push hooks run it on what a push
-would publish (the remote tip to the local tip, or the fork point from `origin/develop` for a new
-branch):
+`tools/check_versions.py` checks the version numbers; the pre-push hooks run it from the published
+state to the local tip. Published means on `develop` or `master` of the smarthomeNG repository (the
+remote whose URL points at `github.com/smarthomeNG/`, else `origin`):
+
+- a push to `develop`/`master` of that remote is checked from its remote tip, so every change that
+  lands there needs its own bump;
+- any other push (own fork, feature branch) is checked from where the branch left the published
+  `develop`, so one bump covers all pushes of a change until it lands. The local remote-tracking
+  branch is the reference: fetch after a pull request was merged upstream.
+
+Per component:
 
 - **Plugins** (`plugins` repo hook): for every plugin with changes - the version is valid semver
   `X.Y.Z` and equals `PLUGIN_VERSION`; it is higher than before if shipped files changed (tests,

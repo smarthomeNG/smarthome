@@ -343,7 +343,9 @@ def _running_core_version(core_dir: Path) -> str:
 
 
 _ZERO_SHA = '0' * 40
-_REFERENCE_BRANCHES = ('origin/develop', 'origin/master')
+_PUBLISHED_URL = re.compile(r'github\.com[:/]smarthomeNG/', re.IGNORECASE)
+_PUBLISHED_BRANCHES = ('develop', 'master')
+_FALLBACK_REMOTE = 'origin'
 
 
 def _is_known_commit(repo: Path, sha: str) -> bool:
@@ -353,24 +355,66 @@ def _is_known_commit(repo: Path, sha: str) -> bool:
     )
 
 
-def _fork_point(repo: Path, head: str) -> str | None:
-    """Where head left the first reference branch (origin/develop, origin/master) that exists."""
-    for branch in _REFERENCE_BRANCHES:
-        done = subprocess.run(['git', '-C', str(repo), 'merge-base', branch, head], capture_output=True, text=True)
+def _remote_urls(repo: Path) -> dict[str, str]:
+    """Push URL of every configured remote, by remote name."""
+    return {name: _git(repo, 'remote', 'get-url', '--push', name).strip() for name in _git(repo, 'remote').split()}
+
+
+def _published_remote(repo: Path) -> str:
+    """
+    The remote whose develop and master are the published state: the first remote pointing at a
+    smarthomeNG repository on GitHub, else 'origin'.
+    """
+    for name, url in _remote_urls(repo).items():
+        if _PUBLISHED_URL.search(url):
+            return name
+    return _FALLBACK_REMOTE
+
+
+def _is_published_target(push_remote: str, published: str) -> bool:
+    """Whether a push goes to the published remote; git passes the remote name, or the URL for unnamed remotes."""
+    return push_remote == published or bool(_PUBLISHED_URL.search(push_remote))
+
+
+def _fork_point(repo: Path, head: str, remote: str) -> str | None:
+    """Where head left the published state: remote's develop, else its master."""
+    for branch in _PUBLISHED_BRANCHES:
+        done = subprocess.run(
+            ['git', '-C', str(repo), 'merge-base', f'{remote}/{branch}', head], capture_output=True, text=True
+        )
         if done.returncode == 0:
             return done.stdout.strip()
     return None
 
 
-def pre_push_ranges(repo: Path, stdin_text: str) -> list[tuple[str, str]]:
-    """(base, head) commit ranges a push would publish, from the lines git feeds a pre-push hook."""
+def pre_push_ranges(repo: Path, stdin_text: str, push_remote: str = '') -> list[tuple[str, str]]:
+    """
+    (base, head) commit ranges to check for a push, from the lines git feeds a pre-push hook.
+
+    A version counts as published once it is on develop or master of the published remote
+    (`_published_remote()`), so every range starts at the published state:
+
+    - push to develop/master of the published remote: from the remote tip, so each landing change
+      needs its own bump;
+    - any other push (own fork, feature branch): from where head left the published develop (or
+      master), so one bump covers all pushes of an unpublished change;
+    - no published branch known locally: from the remote tip of the pushed branch.
+
+    :param push_remote: name (or URL) of the remote pushed to, as git passes it to the hook as $1
+    """
+    published = _published_remote(repo)
+    to_published = _is_published_target(push_remote, published)
     ranges = []
     for line in stdin_text.splitlines():
         parts = line.split()
         if len(parts) != 4 or parts[1] == _ZERO_SHA:
             continue
-        head, remote = parts[1], parts[3]
-        base = remote if remote != _ZERO_SHA and _is_known_commit(repo, remote) else _fork_point(repo, head)
+        head, remote_ref, remote_sha = parts[1], parts[2], parts[3]
+        remote_known = remote_sha != _ZERO_SHA and _is_known_commit(repo, remote_sha)
+        lands = to_published and remote_ref.removeprefix('refs/heads/') in _PUBLISHED_BRANCHES
+        base = remote_sha if lands and remote_known else _fork_point(repo, head, published)
+        if base is None and remote_known:
+            base = remote_sha
         if base:
             ranges.append((base, head))
     return ranges
@@ -394,6 +438,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         '--from-pre-push', action='store_true', help='read the pushed ranges from stdin like a pre-push hook'
     )
+    parser.add_argument('--push-remote', default='', help="with --from-pre-push: remote pushed to (the hook's $1)")
     parser.add_argument('--core-version', help='core version plugins are checked against')
     parser.add_argument(
         '--core-dir', type=Path, help='core checkout to read the core version from (default: parent of --repo)'
@@ -408,7 +453,7 @@ def main(argv: list[str]) -> int:
         parser.error('--fix works on the plugins target with --base and the default --head')
 
     if args.from_pre_push:
-        ranges = pre_push_ranges(args.repo, sys.stdin.read())
+        ranges = pre_push_ranges(args.repo, sys.stdin.read(), args.push_remote)
     elif args.base:
         ranges = [(args.base, args.head)]
     else:
