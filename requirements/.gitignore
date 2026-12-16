@@ -1,0 +1,3 @@
+# generated files, built each time SmartHomeNG starts
+*
+!.gitignore

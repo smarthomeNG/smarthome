@@ -761,7 +761,7 @@ class Shpypi:
                     package['vers_req_source'] = ''
 
         # process required test-packages
-        required_packages = self.parse_requirementsfile(os.path.join(self._sh_dir, 'requirements', 'test.txt'))
+        required_packages = self.parse_requirementsfile(os.path.join(self._sh_dir, 'tests', 'requirements.txt'))
         self.logger.info('get_packagelist: required_test_packages = {}'.format(required_packages))
 
         for pkg_name in required_packages:

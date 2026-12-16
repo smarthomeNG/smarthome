@@ -6,8 +6,8 @@ parts of the core and some plugins functionality.
 
 The tests are created as unittest Testcases. The tests for the core can be found in ``tests/``
 
-The requirements to run tests are found in ``requirements/test.txt`` and can be installed
-using ``pip3 install -r requirements/test.txt --user``
+The requirements to run tests are found in ``tests/requirements.txt`` and can be installed
+using ``pip3 install -r tests/requirements.txt --user``
 
 To **run a full test** for SmartHomeNG start ``pytest -v``
 in the home directory of SmartHomeNG (normally ``/usr/local/smarthome``)
@@ -112,7 +112,7 @@ Pytest will look inside ``tox.ini`` to find out the files to use for test cases.
 
     ; 3b
     deps = 
-        -r{toxinidir}/requirements/test.txt
+        -r{toxinidir}/tests/requirements.txt
     ; 3c
     ; python3 tools/build_requirements.py  -debug_tox for debugging build_requirements.py and lib/shpypi.py
     commands =

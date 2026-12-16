@@ -52,8 +52,6 @@ jobs:
       - name: Install requirements for documentation build
         run: pip install -r smarthomeng/doc/requirements.txt
 
-      - run: pip install attrs  # install separately until requirements in master branch are updated
-
       - name: Build Requirements for SmartHomeNG
         run: python3 smarthomeng/tools/build_requirements.py
 
