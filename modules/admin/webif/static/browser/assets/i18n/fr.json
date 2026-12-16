@@ -84,6 +84,8 @@
     "SHNG_PLG_VERSION": "Version des extensions",
     "SHNG_ADMIN_GUI": "Interface d'administration",
     "HOST": "Hôte",
+    "ADDRESSES": "Adresses réseau",
+    "ADDRESSES_MORE": "et {{count}} autres",
     "OS": "Système d'exploitation",
     "ARCHITECTURE": "architecture",
     "USER": "Utilisateur du SE",

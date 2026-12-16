@@ -84,6 +84,8 @@
     "SHNG_PLG_VERSION": "SmartHomeNG Plugins Version",
     "SHNG_ADMIN_GUI": "Administrations-Oberfläche",
     "HOST": "Host",
+    "ADDRESSES": "Netzwerkadressen",
+    "ADDRESSES_MORE": "und {{count}} weitere",
     "OS": "Betriebssystem",
     "PID": "Prozess ID",
     "ARCHITECTURE": "Architektur",

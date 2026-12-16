@@ -40,8 +40,75 @@ import secrets
 import ipaddress
 import socket
 import subprocess
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class InterfaceAddress:
+    """
+    An IP address configured on a local network interface.
+
+    :param interface: interface name as reported by the OS (``eth0``, ``en0``, ``lo`` ...)
+    :param address: the address; IPv6 link-local addresses carry their scope id (``fe80::1%eth0``)
+    :param prefixlen: network prefix length, ``None`` if the OS reports no netmask
+    """
+
+    interface: str
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address
+    prefixlen: int | None
+
+
+#: documentation addresses (RFC 5737, RFC 3849): only reachable via the default route
+_DEFAULT_ROUTE_PROBES = {socket.AF_INET: '192.0.2.1', socket.AF_INET6: '2001:db8::1'}
+
+
+def _default_route_source(family: socket.AddressFamily) -> str | None:
+    """
+    Source address the kernel picks for the default route of ``family``.
+
+    Connecting a UDP socket only selects a route and source address; no packet is sent.
+
+    :return: the address, ``None`` if there is no default route for ``family``
+    """
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.connect((_DEFAULT_ROUTE_PROBES[family], 1))
+            return sock.getsockname()[0]
+    except OSError:
+        return None
+
+
+#: Linux: one line per IPv6 address, 5th column holds the IFA_F_* flags in hex
+_PROC_IF_INET6 = '/proc/net/if_inet6'
+_IFA_F_TEMPORARY = 0x01
+
+
+def _temporary_ipv6_addresses() -> set[int]:
+    """
+    Temporary (privacy extension, RFC 8981) IPv6 addresses, as integers.
+
+    Only Linux reports them, via ``/proc/net/if_inet6``; elsewhere the set is empty.
+    """
+    try:
+        with open(_PROC_IF_INET6) as proc_file:
+            lines = proc_file.read().splitlines()
+    except OSError:
+        return set()
+    return {
+        int(fields[0], 16)
+        for fields in (line.split() for line in lines)
+        if len(fields) >= 5 and int(fields[4], 16) & _IFA_F_TEMPORARY
+    }
+
+
+def _prefixlen(netmask: str | None) -> int | None:
+    """Prefix length of a dotted (IPv4) or colon (IPv6) netmask."""
+    if not netmask:
+        return None
+    return bin(int(ipaddress.ip_address(netmask))).count('1')
+
 
 TIMEFRAME_REGEX = re.compile(r'^(\d+)([ihdwmy]?)$', re.VERBOSE | re.IGNORECASE)
 
@@ -208,87 +275,131 @@ class Utils(object):
             return False
 
     @staticmethod
-    def get_local_ipv4_address():
+    def get_local_ipv4_address() -> str:
         """
-        Get local ipv4 address of the interface with the default gateway.
-        Return '127.0.0.1' if no suitable interface is found
-        NOTE: if more than one IP addresses are available and no external
-        gateway is configured, thie method returns one of the configured
-        addresses, but not deterministically.
+        Get the local IPv4 address used for the default route.
 
-        :return: IPv4 address as a string
-        :rtype: string
+        :return: IPv4 address, ``'127.0.0.1'`` if the host has no IPv4 default route
         """
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(('10.255.255.255', 1))
-            IP = s.getsockname()[0]
-        except OSError:
-            IP = '127.0.0.1'
-        finally:
-            if 's' in locals():
-                s.close()
-        return IP
+        return _default_route_source(socket.AF_INET) or '127.0.0.1'
 
     @staticmethod
-    def get_local_ipv6_address():
+    def get_local_ipv6_address() -> str:
         """
-        Get local ipv6 address of the interface with the default gateway.
-        Return '::1' if no suitable interface is found
+        Get the local IPv6 address used for the default route.
 
-        :return: IPv6 address as a string
-        :rtype: string
+        :return: IPv6 address, ``'::1'`` if the host has no IPv6 default route
         """
-        try:
-            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
-            s.connect(('fda2:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 1))
-            IP = s.getsockname()[0]
-        except OSError:
-            IP = '::1'
-        finally:
-            if 's' in locals():
-                s.close()
-        return IP
+        return _default_route_source(socket.AF_INET6) or '::1'
 
     @staticmethod
-    def get_all_addresses_for_addressfamily(af: int) -> list:
+    def get_interface_addresses(
+        family: socket.AddressFamily | None = None,
+        *,
+        include_loopback: bool = False,
+        include_link_local: bool = False,
+        include_temporary: bool = False,
+    ) -> list[InterfaceAddress]:
         """
-        Get all addresses for an address-family as a list
+        Get the IP addresses of all local network interfaces.
 
-        https://stackoverflow.com/questions/270745/how-do-i-determine-all-of-my-ip-addresses-when-i-have-multiple-nics/274644#274644
+        Loopback (127.0.0.0/8, ::1) and link-local (169.254.0.0/16, fe80::/10) addresses are
+        left out by default, as are temporary IPv6 addresses (privacy extensions), which only
+        Linux reports. If nothing else remains, the loopback addresses are returned, so the
+        result is only empty on a host without any address of the requested family.
 
-        :return: addresses
+        Order follows the OS interface listing; within an interface, the OS address order.
+
+        :param family: ``socket.AF_INET`` or ``socket.AF_INET6``; ``None`` for both
+        :param include_loopback: also return loopback addresses
+        :param include_link_local: also return link-local addresses
+        :param include_temporary: also return temporary IPv6 addresses
+        :return: addresses with their interface name and prefix length
         """
-        from netifaces import interfaces, ifaddresses
+        import psutil
 
-        ip_list = []
-        for interface in interfaces():
-            if af in ifaddresses(interface).keys():
-                for link in ifaddresses(interface)[af]:
-                    ip_list.append(link['addr'])
-        return ip_list
+        families = (socket.AF_INET, socket.AF_INET6) if family is None else (family,)
+        found = [
+            InterfaceAddress(name, ipaddress.ip_address(entry.address), _prefixlen(entry.netmask))
+            for name, entries in psutil.net_if_addrs().items()
+            for entry in entries
+            if entry.family in families
+        ]
+        loopback = [entry for entry in found if entry.address.is_loopback]
+        temporary = set() if include_temporary else _temporary_ipv6_addresses()
+        result = [
+            entry
+            for entry in found
+            if (include_loopback or not entry.address.is_loopback)
+            and (include_link_local or not entry.address.is_link_local)
+            and not (entry.address.version == 6 and int(entry.address) in temporary)
+        ]
+        return result if result else loopback
 
     @staticmethod
-    def get_all_local_ipv4_addresses() -> list:
+    def get_all_addresses_for_addressfamily(
+        af: socket.AddressFamily,
+        *,
+        include_loopback: bool = False,
+        include_link_local: bool = False,
+        include_temporary: bool = False,
+    ) -> list[str]:
         """
-        Get ipv4 addresses of all interfaces as a list
+        Get the addresses of all local interfaces for an address family.
 
-        :return: ipv4 addresses
+        See :meth:`get_interface_addresses` for filtering and the loopback fallback.
+
+        :param af: ``socket.AF_INET`` or ``socket.AF_INET6``
+        :param include_loopback: also return loopback addresses
+        :param include_link_local: also return link-local addresses
+        :param include_temporary: also return temporary IPv6 addresses
+        :return: addresses as strings
         """
-        from netifaces import AF_INET
-
-        return Utils.get_all_addresses_for_addressfamily(AF_INET)
+        return [
+            str(entry.address)
+            for entry in Utils.get_interface_addresses(
+                af,
+                include_loopback=include_loopback,
+                include_link_local=include_link_local,
+                include_temporary=include_temporary,
+            )
+        ]
 
     @staticmethod
-    def get_all_local_ipv6_addresses() -> list:
+    def get_all_local_ipv4_addresses(
+        *, include_loopback: bool = False, include_link_local: bool = False, include_temporary: bool = False
+    ) -> list[str]:
         """
-        Get ipv6 addresses of all interfaces as a list
+        Get the IPv4 addresses of all local interfaces.
 
-        :return: ipv6 addresses
+        See :meth:`get_interface_addresses` for filtering and the loopback fallback.
+
+        :return: IPv4 addresses as strings
         """
-        from netifaces import AF_INET6
+        return Utils.get_all_addresses_for_addressfamily(
+            socket.AF_INET,
+            include_loopback=include_loopback,
+            include_link_local=include_link_local,
+            include_temporary=include_temporary,
+        )
 
-        return Utils.get_all_addresses_for_addressfamily(AF_INET6)
+    @staticmethod
+    def get_all_local_ipv6_addresses(
+        *, include_loopback: bool = False, include_link_local: bool = False, include_temporary: bool = False
+    ) -> list[str]:
+        """
+        Get the IPv6 addresses of all local interfaces.
+
+        See :meth:`get_interface_addresses` for filtering and the loopback fallback.
+
+        :return: IPv6 addresses as strings
+        """
+        return Utils.get_all_addresses_for_addressfamily(
+            socket.AF_INET6,
+            include_loopback=include_loopback,
+            include_link_local=include_link_local,
+            include_temporary=include_temporary,
+        )
 
     @staticmethod
     def is_knx_groupaddress(groupaddress: str) -> bool:

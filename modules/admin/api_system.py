@@ -47,6 +47,26 @@ from lib.utils import Utils
 from lib.constants import DIR_ETC, DIR_MODULES
 
 
+def interface_address_list() -> list[dict[str, str | int | None]]:
+    """
+    Local interface addresses for the system info, as JSON-ready dicts.
+
+    IPv4 before IPv6; within a family the default-route address comes first, then global
+    before private addresses, otherwise the OS order. Loopback and link-local addresses are left out as in
+    :meth:`Utils.get_interface_addresses`.
+
+    :return: ``{'interface': ..., 'address': ..., 'prefixlen': ...}`` entries
+    """
+    primary = {Utils.get_local_ipv4_address(), Utils.get_local_ipv6_address()}
+    entries = Utils.get_interface_addresses()
+    entries.sort(
+        key=lambda entry: (entry.address.version, str(entry.address) not in primary, not entry.address.is_global)
+    )
+    return [
+        {'interface': entry.interface, 'address': str(entry.address), 'prefixlen': entry.prefixlen} for entry in entries
+    ]
+
+
 # ======================================================================
 #  Controller for REST API /api/server
 #
@@ -141,18 +161,9 @@ class SystemController(RESTResource):
         response['osflavor'] = self._sh.systeminfo.get_osflavor()
         response['vers'] = vers
         response['node'] = node
-        # ip = Utils.get_local_ipv4_address()
-        ip = Utils.get_all_local_ipv4_addresses()
-        if '127.0.0.1' in ip:
-            ip.remove('127.0.0.1')
-            # ip.append('127.0.0.1')
-        if len(ip) == 1:
-            response['ip'] = ip[0]
-        else:
-            response['ip'] = str(ip)
-        ipv6 = Utils.get_local_ipv6_address()
-        # ipv6 = Utils.get_all_local_ipv6_addresses()
-        response['ipv6'] = str(ipv6)
+        response['ip'] = Utils.get_local_ipv4_address()
+        response['ipv6'] = Utils.get_local_ipv6_address()
+        response['addresses'] = interface_address_list()
         response['user'] = user
         response['freespace'] = freespace
         response['now'] = now
