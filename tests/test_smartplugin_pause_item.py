@@ -193,5 +193,28 @@ class TestPauseItemParsedAgain(_PauseTestBase):
         self.assertEqual(['stop'], self.plugin.lifecycle)
 
 
+class TestMissingPauseItem(unittest.TestCase):
+    def _run_plugin(self, params: dict[str, str]) -> tuple[bool, list[str]]:
+        """Load and run a plugin with ``params``; return whether it runs and what was warned."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rig = load_plugin(tmp.name, 'tests.fixture_pause_plugin', 'FixturePause', ITEMS, params=params)
+        rig.plugin.run()
+        return rig.plugin.alive, [message for message in rig.logs.messages() if 'pause item' in message]
+
+    def test_configured_but_missing_item_warns_and_plugin_runs(self):
+        alive, warnings = self._run_plugin({'pause_item': 'dev.tpyo'})
+
+        self.assertTrue(alive)
+        self.assertEqual(1, len(warnings))
+        self.assertIn('dev.tpyo', warnings[0])
+
+    def test_existing_item_does_not_warn(self):
+        self.assertEqual((True, []), self._run_plugin({'pause_item': 'dev.pause'}))
+
+    def test_unconfigured_pause_item_does_not_warn(self):
+        self.assertEqual((True, []), self._run_plugin({}))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

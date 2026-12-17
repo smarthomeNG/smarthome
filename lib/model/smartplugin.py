@@ -126,9 +126,12 @@ class SmartPlugin(SmartObject, Utils):
 
         @functools.wraps(run)
         def guarded(self: 'SmartPlugin', *args: Any, **kwargs: Any) -> Any:
-            if self.get_parameter_value('pause_item') and self._pause_item is not None and self._pause_item():
-                self.logger.info(f'pause item {self._pause_item.property.path} is active, not starting')
-                return None
+            if self.get_parameter_value('pause_item'):
+                if self._pause_item is None:
+                    self.logger.warning(f'pause item {self._pause_item_path} does not exist, pause function inactive')
+                elif self._pause_item():
+                    self.logger.info(f'pause item {self._pause_item.property.path} is active, not starting')
+                    return None
             return run(self, *args, **kwargs)
 
         return guarded
