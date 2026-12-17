@@ -134,7 +134,8 @@ from lib.utils import Version
 # Update auf 2.1.0-dev.0 wg. Kennzeichnung des Repo Stands als "nach dem v2.0.0 Release"
 # Update auf 2.1.0-dev.1 wg. Kennzeichnung für sh_minversion des mcp Plugins (strict Item-Schreibzugriffe)
 
-shNG_version = '2.1.0-dev.1'
+# Update auf 2.1.0-dev.2 wg. Kennzeichnung für sh_minversion: pause_item im SmartPlugin
+shNG_version = '2.1.0-dev.2'
 shNG_branch = 'develop'
 shNG_releasedate = '25. November 2026'
 
