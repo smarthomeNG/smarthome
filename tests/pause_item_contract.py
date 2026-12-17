@@ -108,6 +108,13 @@ class PauseItemContract:
 
         self.assertEqual([], self.calls)
 
+    def test_stop_leaves_pause_item_untouched(self) -> None:
+        del self.plugin.stop
+
+        self.plugin.stop()
+
+        self.assertFalse(self.pause())
+
     def test_instance_name_differs_from_shortname_in_multi_instance_setup(self) -> None:
         if not self.MULTI_INSTANCE:
             self.skipTest('plugin does not run as several instances')

@@ -5,6 +5,7 @@
 import tempfile
 import unittest
 
+from tests.fixture_pause_plugin import FixturePause, FixturePauseOwnUpdate, FixturePauseSeam, FixturePauseOwnHooks
 from tests.sdp_harness import load_plugin
 
 ITEMS = """
@@ -30,7 +31,8 @@ class _PauseTestBase(unittest.TestCase):
             params={'pause_item': 'dev.pause'},
             other_sections=self.other_sections,
         )
-        self.plugin = self.rig.plugin
+        assert isinstance(self.rig.plugin, FixturePause)
+        self.plugin: FixturePause = self.rig.plugin
         self.pause = self.rig.item('dev.pause')
         self.plugin.run()
         self.plugin.lifecycle.clear()
@@ -73,6 +75,7 @@ class TestPauseSeam(_PauseTestBase):
     class_name = 'FixturePauseSeam'
 
     def test_seam_receives_pause_states_instead_of_stop_run(self):
+        assert isinstance(self.plugin, FixturePauseSeam)
         self.pause(True, 'test')
         self.pause(False, 'test')
 
@@ -84,15 +87,110 @@ class TestOwnUpdateItemDelegatesPause(_PauseTestBase):
     class_name = 'FixturePauseOwnUpdate'
 
     def test_pause_item_is_handled_by_base(self):
+        assert isinstance(self.plugin, FixturePauseOwnUpdate)
         self.pause(True, 'test')
 
         self.assertEqual(['stop'], self.plugin.lifecycle)
         self.assertEqual([], self.plugin.other_updates)
 
     def test_other_items_reach_own_update_item(self):
+        assert isinstance(self.plugin, FixturePauseOwnUpdate)
         self.rig.item('dev.other')(42, 'test')
 
         self.assertEqual(['dev.other'], self.plugin.other_updates)
+
+
+class TestRunWhilePaused(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.rig = load_plugin(
+            self._tmp.name, 'tests.fixture_pause_plugin', 'FixturePause', ITEMS, params={'pause_item': 'dev.pause'}
+        )
+        assert isinstance(self.rig.plugin, FixturePause)
+        self.plugin: FixturePause = self.rig.plugin
+        self.pause = self.rig.item('dev.pause')
+        self.pause(True, 'test')
+
+    def test_run_is_noop_while_paused(self):
+        self.plugin.run()
+
+        self.assertEqual([], self.plugin.lifecycle)
+        self.assertFalse(self.plugin.alive)
+
+    def test_resume_starts_plugin_that_never_ran(self):
+        self.pause(False, 'test')
+
+        self.assertEqual(['run'], self.plugin.lifecycle)
+        self.assertTrue(self.plugin.alive)
+
+    def test_run_starts_plugin_when_not_paused(self):
+        self.pause(False, 'test')
+        self.plugin.lifecycle.clear()
+        self.plugin.alive = False
+
+        self.plugin.run()
+
+        self.assertEqual(['run'], self.plugin.lifecycle)
+
+
+class TestRunOverrideCallingSuper(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.rig = load_plugin(
+            self._tmp.name,
+            'tests.fixture_pause_plugin',
+            'FixturePauseSuperRun',
+            ITEMS,
+            params={'pause_item': 'dev.pause'},
+        )
+        assert isinstance(self.rig.plugin, FixturePause)
+        self.plugin: FixturePause = self.rig.plugin
+        self.pause = self.rig.item('dev.pause')
+
+    def test_paused_skips_whole_override_chain(self):
+        self.pause(True, 'test')
+
+        self.plugin.run()
+
+        self.assertEqual([], self.plugin.lifecycle)
+
+    def test_not_paused_runs_override_and_super_once_each(self):
+        self.plugin.run()
+
+        self.assertEqual(['child', 'run'], self.plugin.lifecycle)
+
+
+class TestPluginWithOwnHooks(_PauseTestBase):
+    class_name = 'FixturePauseOwnHooks'
+
+    def test_pause_item_does_not_reach_parse_item_and_update_item(self):
+        assert isinstance(self.plugin, FixturePauseOwnHooks)
+        self.pause(True, 'test')
+
+        self.assertEqual(['dev.other'], [path for path in self.plugin.parsed if path != 'dev'])
+        self.assertEqual([], self.plugin.updated)
+        self.assertEqual(['stop'], self.plugin.lifecycle)
+
+    def test_other_items_still_reach_update_item(self):
+        assert isinstance(self.plugin, FixturePauseOwnHooks)
+        self.rig.item('dev.other')(1, 'test')
+
+        self.assertEqual(['dev.other'], self.plugin.updated)
+
+
+class TestPauseItemParsedAgain(_PauseTestBase):
+    def test_pause_item_works_again_after_remove_and_parse(self):
+        self.plugin.remove_item(self.pause)
+        update = self.plugin.parse_item(self.pause)
+        self.pause.add_method_trigger(update)
+        self.plugin.lifecycle.clear()
+        self.plugin.alive = True
+
+        self.pause(True, 'test')
+
+        self.assertEqual(['stop'], self.plugin.lifecycle)
 
 
 if __name__ == '__main__':

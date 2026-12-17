@@ -6,13 +6,12 @@ from lib.model.smartplugin import SmartPlugin
 
 
 class FixturePause(SmartPlugin):
-    """Pause item handled by the SmartPlugin base class; records run()/stop() calls."""
+    """Contains no pause item code of its own; records run()/stop() calls."""
 
     PLUGIN_VERSION = '1.0.0'
 
     def __init__(self, sh, *args, **kwargs):
         super().__init__()
-        self._pause_item_path = self.get_parameter_value('pause_item')
         self.lifecycle: list[str] = []
 
     def run(self):
@@ -22,6 +21,14 @@ class FixturePause(SmartPlugin):
     def stop(self):
         self.lifecycle.append('stop')
         self.alive = False
+
+
+class FixturePauseSuperRun(FixturePause):
+    """Overrides run() and delegates to the parent's run()."""
+
+    def run(self):
+        self.lifecycle.append('child')
+        super().run()
 
 
 class FixturePauseSeam(FixturePause):
@@ -51,3 +58,19 @@ class FixturePauseOwnUpdate(FixturePause):
         if self._handle_pause_item(item, caller):
             return
         self.other_updates.append(item.property.path)
+
+
+class FixturePauseOwnHooks(FixturePause):
+    """Overrides parse_item()/update_item() without any pause item code; records what reaches them."""
+
+    def __init__(self, sh, *args, **kwargs):
+        super().__init__(sh, *args, **kwargs)
+        self.parsed: list[str] = []
+        self.updated: list[str] = []
+
+    def parse_item(self, item):
+        self.parsed.append(item.property.path)
+        return self.update_item
+
+    def update_item(self, item, caller=None, source=None, dest=None):
+        self.updated.append(item.property.path)

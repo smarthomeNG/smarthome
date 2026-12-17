@@ -79,6 +79,16 @@ class TestSuspendItem(unittest.TestCase):
         self.assertTrue(self.plugin.suspended)
         self.assertFalse(self.suspend_item())
 
+    def test_plugin_started_with_active_suspend_item_runs_suspended(self):
+        self.plugin.stop()
+        self.suspend_item(True, 'test')
+
+        self.plugin.run()
+
+        self.assertTrue(self.plugin.alive)
+        self.assertTrue(self.plugin.suspended)
+        self.assertFalse(self.rig.connection.connected())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

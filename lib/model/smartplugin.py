@@ -109,6 +109,54 @@ class SmartPlugin(SmartObject, Utils):
     )
     _run_queue = None  # queue to send commends to the main-coro/plugin-coro
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Add the pause item handling to ``run()``, ``parse_item()`` and ``update_item()`` of the subclass."""
+        super().__init_subclass__(**kwargs)
+        for name, add_handling in (
+            ('run', cls._skip_while_paused),
+            ('parse_item', cls._bind_pause_item_first),
+            ('update_item', cls._handle_pause_item_first),
+        ):
+            if name in cls.__dict__:
+                setattr(cls, name, add_handling(cls.__dict__[name]))
+
+    @staticmethod
+    def _skip_while_paused(run: Callable[..., Any]) -> Callable[..., Any]:
+        """Return ``run`` guarded by the pause item check, whoever calls it."""
+
+        @functools.wraps(run)
+        def guarded(self: 'SmartPlugin', *args: Any, **kwargs: Any) -> Any:
+            if self.get_parameter_value('pause_item') and self._pause_item is not None and self._pause_item():
+                self.logger.info(f'pause item {self._pause_item.property.path} is active, not starting')
+                return None
+            return run(self, *args, **kwargs)
+
+        return guarded
+
+    @staticmethod
+    def _bind_pause_item_first(parse_item: Callable[..., Any]) -> Callable[..., Any]:
+        """Return ``parse_item`` which binds the pause item itself and passes on all other items."""
+
+        @functools.wraps(parse_item)
+        def binding(self: 'SmartPlugin', item: 'Item', *args: Any, **kwargs: Any) -> Any:
+            if self._pause_item_path and item.property.path == self._pause_item_path:
+                return self._bind_pause_item(item)
+            return parse_item(self, item, *args, **kwargs)
+
+        return binding
+
+    @staticmethod
+    def _handle_pause_item_first(update_item: Callable[..., Any]) -> Callable[..., Any]:
+        """Return ``update_item`` which handles the pause item itself and passes on all other items."""
+
+        @functools.wraps(update_item)
+        def handling(self: 'SmartPlugin', item: 'Item', caller: str | None = None, *args: Any, **kwargs: Any) -> Any:
+            if self.get_parameter_value('pause_item') and self._handle_pause_item(item, caller):
+                return None
+            return update_item(self, item, caller, *args, **kwargs)
+
+        return handling
+
     #
     # the following methods need to be overwritten / implemented
     #
@@ -154,7 +202,8 @@ class SmartPlugin(SmartObject, Utils):
         self._add_translation = None
 
         self._pause_item = None  # pause item
-        self._pause_item_path = ''  # pause item path
+        # a plugin declaring pause_item in plugin.yaml is stopped and kept from running by that item
+        self._pause_item_path = self.get_parameter_value('pause_item') or ''
 
         self._asyncio_loop = None  # eventloop of the plugin
         self._asyncio_state = 'unused'  # stored state of the asyncio use of the plugin
@@ -228,10 +277,19 @@ class SmartPlugin(SmartObject, Utils):
         """
         # check for pause item
         if item.property.path == self._pause_item_path:
-            self.logger.debug(f'pause item {item.property.path} registered')
-            self._pause_item = item
-            self.add_item(item, updating=True)
-            return self.update_item
+            return self._bind_pause_item(item)
+
+    def _bind_pause_item(self, item) -> Callable[..., Any]:
+        """
+        Register ``item`` as pause item.
+
+        :param item: the item configured as pause item
+        :return: the method to call on changes of the item
+        """
+        self.logger.debug(f'pause item {item.property.path} registered')
+        self._pause_item = item
+        self.add_item(item, updating=True)
+        return self.update_item
 
     #
     # the following methods can be overwritten
@@ -373,9 +431,8 @@ class SmartPlugin(SmartObject, Utils):
                 self.logger.debug(f'not stopping plugin for removal of item {item.property.path}')
 
         if item.property.path == self._pause_item_path:
-            self.logger.warning(f'trying to remove pause item {item}. Disabling pause item function')
+            self.logger.info(f'pause item {item} removed, pause function inactive until it is parsed again')
             self._pause_item = None
-            self._pause_item_path = ''
 
         # remove data from item_dict early in case of concurrent actions
         data = self._plg_item_dict[item.property.path]

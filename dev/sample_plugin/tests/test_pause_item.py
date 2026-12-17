@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # vim: set encoding=utf-8 tabstop=4 softtabstop=4 shiftwidth=4 expandtab
-"""Pause item of the sample plugin, with the pause_item line in __init__ enabled."""
+"""Pause item of the sample plugin."""
 
 import tempfile
 import unittest
@@ -23,7 +23,6 @@ class TestSamplePauseItem(unittest.TestCase):
             'SamplePlugin',
             ITEMS,
             params={'pause_item': 'dev.pause', 'param3': 'x'},
-            before_items=self.enable_pause_item,
         )
         self.plugin = self.rig.plugin
         self.pause = self.rig.item('dev.pause')
@@ -40,10 +39,6 @@ class TestSamplePauseItem(unittest.TestCase):
     def tearDown(self):
         self.plugin.stop()
         self._tmp.cleanup()
-
-    @staticmethod
-    def enable_pause_item(plugin):
-        plugin._pause_item_path = plugin.get_parameter_value('pause_item')
 
     def test_external_pause_and_resume_go_through_seam(self):
         self.pause(True, 'test')

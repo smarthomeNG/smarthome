@@ -72,11 +72,6 @@ class SamplePlugin(SmartPlugin):
         #
         # self._cycle = 60
 
-        # if you want to use an item to toggle plugin execution, enable the
-        # definition in plugin.yaml and uncomment the following line
-        #
-        # self._pause_item_path = self.get_parameter_value('pause_item')
-
         # Initialization code goes here
 
         # On initialization error use:
@@ -116,10 +111,6 @@ class SamplePlugin(SmartPlugin):
 
         self.alive = True  # if using asyncio, do not set self.alive here. Set it in the session coroutine
 
-        # let the plugin change the state of pause_item
-        if self._pause_item:
-            self._pause_item(False, self.get_fullname())
-
         # if you need to create child threads, do not make them daemon = True!
         # They will not shutdown properly. (It's a python bug)
         # Also, don't create the thread in __init__() and start them here, but
@@ -132,10 +123,6 @@ class SamplePlugin(SmartPlugin):
         """
         self.logger.dbghigh(self.translate("Methode '{method}' aufgerufen", {'method': 'stop()'}))
         self.alive = False  # if using asyncio, do not set self.alive here. Set it in the session coroutine
-
-        # let the plugin change the state of pause_item
-        if self._pause_item:
-            self._pause_item(True, self.get_fullname())
 
         # this stops all schedulers the plugin has started.
         # you can disable/delete the line if you don't use schedulers
@@ -167,10 +154,6 @@ class SamplePlugin(SmartPlugin):
                         with the item, caller, source and dest as arguments and in case of the knx plugin the value
                         can be sent to the knx with a knx write function within the knx plugin.
         """
-        # the pause item is registered by SmartPlugin
-        if item.property.path == self._pause_item_path:
-            return super().parse_item(item)
-
         if self.has_iattr(item.conf, 'foo_itemtag'):
             self.logger.debug(f'parse item: {item}')
             # Register the item so update_item() is called when the item changes.
@@ -203,10 +186,6 @@ class SamplePlugin(SmartPlugin):
         :param source: if given it represents the source
         :param dest: if given it represents the dest
         """
-        # pause item changes call on_pause_item_change(), which stops/runs the plugin unless overwritten
-        if self._handle_pause_item(item, caller):
-            return
-
         if self.alive and caller != self.get_fullname():
             # code to execute if the plugin is not stopped
             # and only, if the item has not been changed by this plugin:
@@ -271,7 +250,7 @@ class SamplePlugin(SmartPlugin):
         Lifecycle
         ---------
         1. One-time async setup (e.g. open a client connection).
-        2. Set self.alive = True and notify the pause item.
+        2. Set self.alive = True.
         3. Await wait_for_asyncio_termination() — this blocks until stop()
            calls stop_asyncio(), which puts 'STOP' on the internal run-queue.
         4. Async teardown, then self.alive = False.
@@ -282,9 +261,6 @@ class SamplePlugin(SmartPlugin):
         # await self._async_connect()
 
         self.alive = True
-        if self._pause_item:
-            self._pause_item(False, self.get_fullname())
-
         # Keep running until stop_asyncio() signals termination.
         await self.wait_for_asyncio_termination()
 
@@ -292,9 +268,6 @@ class SamplePlugin(SmartPlugin):
         # await self._async_disconnect()
 
         self.alive = False
-        if self._pause_item:
-            self._pause_item(True, self.get_fullname())
-
         self.logger.debug('plugin_coro: finished')
 
     async def _async_send(self, command: str, value) -> bool:
