@@ -1,0 +1,29 @@
+=============================
+Release 2.1.0 - xx. xxx 20xx
+=============================
+
+Dieses Release ist ein Feature-Release.
+
+|
+
+.. only:: develop_branch
+
+.. note::
+
+        Diese Release Notes sind ein Arbeitsstand des **develop** Branches.
+
+
+Überblick
+=========
+
+Dies ist ein neues Release von SmartHomeNG. Die Änderungen gegenüber dem Release v2.0.0 sind im Folgenden in diesen
+Release-Notes beschrieben.
+
+
+Änderungen am Core
+------------------
+
+  * lib.model.smartplugin:
+
+    * ``pause_item`` is handled by SmartPlugin for every plugin declaring it in ``plugin.yaml``; while the item is
+      ``True`` the plugin does not start. A configured item that does not exist is warned about
