@@ -86,6 +86,7 @@
     "HOST": "Host",
     "ADDRESSES": "Netzwerkadressen",
     "ADDRESSES_MORE": "und {{count}} weitere",
+    "DOCKER_ADDRESSES": "Docker-Adressen",
     "OS": "Betriebssystem",
     "PID": "Prozess ID",
     "ARCHITECTURE": "Architektur",

@@ -86,6 +86,7 @@
     "HOST": "Hôte",
     "ADDRESSES": "Adresses réseau",
     "ADDRESSES_MORE": "et {{count}} autres",
+    "DOCKER_ADDRESSES": "Adresses Docker",
     "OS": "Système d'exploitation",
     "ARCHITECTURE": "architecture",
     "USER": "Utilisateur du SE",
