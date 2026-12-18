@@ -30,6 +30,9 @@ import time
 import os
 import socket
 import logging
+from typing import Any
+
+from websockets.exceptions import ConnectionClosed
 
 from lib.model.module import Module
 
@@ -38,7 +41,7 @@ from lib.utils import Utils
 
 
 class Websocket(Module):
-    version = '2.0.0'
+    version = '2.0.1'
     longname = 'Websocket module for SmartHomeNG'
     port = 0
 
@@ -226,6 +229,7 @@ class Websocket(Module):
         The websocket server itself is using asyncio
         """
         self.loop = asyncio.new_event_loop()
+        self.loop.set_exception_handler(self._handle_loop_exception)
         self.loop.create_task(self.ws_server(self.ip, self.port), name='ws_server')
         # self.loop.ensure_future(self.ws_server(self.ip, self.port))
         if self.ssl_context is not None:
@@ -248,6 +252,24 @@ class Websocket(Module):
                 self.loop.close()
             except Exception as e:
                 self.logger.warning(f'_ws_server_thread: finally - Exception on loop.close(): {e}')
+
+    def _handle_loop_exception(self, loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        """
+        Exception handler of the module's event loop
+
+        Python 3.14.0 to 3.14.8 and 3.15.0 report the exception of a future whose `asyncio.shield()` was
+        cancelled as an error, even if it is handled (python/cpython#156321). The websockets
+        library runs into this on every keepalive ping timeout. Those reports are logged at
+        debug level, everything else is passed on to asyncio's default handler.
+
+        :param loop: event loop that reports the exception
+        :param context: details of the exception, see `asyncio.loop.call_exception_handler()`
+        """
+        exc = context.get('exception')
+        if isinstance(exc, ConnectionClosed) and context.get('message', '').endswith('exception in shielded future'):
+            self.logger.debug(f'Websocket connection closed while waiting for a pong: {exc}')
+            return
+        loop.default_exception_handler(context)
 
     SERVER_CLOSE_TIMEOUT = 5  # seconds the servers get to close their connections gracefully
     DRAIN_ROUNDS = 5
