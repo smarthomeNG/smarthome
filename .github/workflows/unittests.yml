@@ -98,9 +98,7 @@ jobs:
 
       # --- Linting ---
       - name: Lint with ruff
-        run: |
-          pip install "ruff>=0.4.0"
-          ruff check . --output-format=github
+        run: ruff check . --output-format=github
         # --output-format=github annotates violations inline on the PR diff.
         # plugins/ is excluded via [tool.ruff] exclude in pyproject.toml.
 

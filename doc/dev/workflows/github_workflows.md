@@ -204,14 +204,14 @@ tests.
 
 ```yaml
 - name: Lint with ruff
-  run: |
-    pip install "ruff>=0.4.0"
-    ruff check . --output-format=github
+  run: ruff check . --output-format=github
 ```
 
 [Ruff](https://docs.astral.sh/ruff/) is a fast Python linter. The `--output-format=github`
 flag causes violations to appear as **inline annotations** on the PR's "Files changed"
 tab, directly beside the offending line.
+
+The ruff version is pinned in `tests/requirements.txt` of the core repository, for both repositories.
 
 This step is a **hard gate**: any ruff violation fails the CI check and blocks merging.
 The `plugins/` directory is excluded here via `[tool.ruff] exclude` in `pyproject.toml` —

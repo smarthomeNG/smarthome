@@ -16,7 +16,8 @@
 beautifulsoup4>=4.1.0
 
 # Ruff - linter and formatter, configuration in pyproject.toml [tool.ruff]
-ruff>=0.4.0
+# exact version: lint results differ between ruff releases
+ruff==0.17.8
 
 # Flake8 is a Python static code analysis tool
 #flake8>=2.5.1
