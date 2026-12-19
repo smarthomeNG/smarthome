@@ -847,6 +847,8 @@ Nur **gestagte** Dateien (`.py`) werden verarbeitet. Ablauf:
    [`doc/dev/public_api.md`](doc/dev/public_api.md). Bewusste Ausnahmen: eine Zeile
    `no-version-bump: <plugin>` bzw. `no-version-bump: core` in einer Commit-Message des Push-Bereichs.
 2. `pytest` läuft: im core `tests/`, im Plugins-Repo die komplette Plugin-Testsuite.
+   Plugins, deren Python-Pakete lokal fehlen, werden übersprungen und am Ende genannt - außer sie sind Teil
+   des Push. In der CI wird kein Plugin deswegen übersprungen.
 
 Ein Fehler in einem der beiden Schritte blockiert den Push.
 

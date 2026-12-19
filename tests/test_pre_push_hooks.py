@@ -23,6 +23,8 @@ class PrePushContract:
     class Case(unittest.TestCase):
         """Cases that both hooks have to pass; subclasses provide the repository."""
 
+        checks: list[str]  # tools the hook calls for a push of commits, in order
+
         def make_repo(self) -> pathlib.Path:
             """Create the git repository in the shng tree self.shng and install its hooks."""
             raise NotImplementedError
@@ -65,7 +67,7 @@ class PrePushContract:
 
         def test_push_of_commits_runs_the_checks(self):
             self.git('push', 'origin', 'HEAD:refs/heads/new')
-            self.assertEqual(['python', 'pytest'], self.called())
+            self.assertEqual(self.checks, self.called())
 
         def test_deleting_branches_runs_no_checks(self):
             self.git('push', 'origin', '--delete', 'old', 'older')
@@ -73,10 +75,12 @@ class PrePushContract:
 
         def test_deletion_together_with_commits_runs_the_checks(self):
             self.git('push', 'origin', ':refs/heads/old', 'HEAD:refs/heads/new')
-            self.assertEqual(['python', 'pytest'], self.called())
+            self.assertEqual(self.checks, self.called())
 
 
 class TestCoreHook(PrePushContract.Case):
+    checks = ['python', 'pytest']
+
     def make_repo(self):
         shutil.copytree(CORE_DIR / '.githooks', self.shng / '.githooks')
         self.run_cmd('git', 'init', '-q', cwd=self.shng)
@@ -85,6 +89,8 @@ class TestCoreHook(PrePushContract.Case):
 
 
 class TestPluginsHook(PrePushContract.Case):
+    checks = ['python', 'python', 'pytest']
+
     def make_repo(self):
         shutil.copy(CORE_DIR / 'tools/install-hooks.sh', self.shng / 'tools')
         plugins = self.shng / 'plugins'
@@ -92,6 +98,15 @@ class TestPluginsHook(PrePushContract.Case):
         self.run_cmd('git', 'init', '-q', cwd=plugins)
         self.run_cmd('bash', 'tools/install-hooks.sh', cwd=self.shng, input='p\n\n')
         return plugins
+
+    def test_pytest_gets_the_pushed_plugins_as_required(self):
+        """The plugins named by check_versions.py --list-changed must not be skipped for missing packages."""
+        python = self.shng / 'venvs/shng/bin/python'
+        python.write_text('#!/bin/sh\ncase "$*" in *--list-changed*) printf "bar\\nfoo\\n";; esac\n')
+        pytest_stub = self.shng / 'venvs/shng/bin/pytest'
+        pytest_stub.write_text(f'#!/bin/sh\necho "$SHNG_TEST_REQUIRED_PLUGINS" > "{self.calls}"\n')
+        self.git('push', 'origin', 'HEAD:refs/heads/new')
+        self.assertEqual(['bar', 'foo'], self.called())
 
 
 if __name__ == '__main__':

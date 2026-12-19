@@ -63,6 +63,11 @@ Vor jedem ``git push`` wird die Testsuite
 ausgeführt. Schlägt sie fehl, wird der Push **abgelehnt**.
 Ein Push, der nur Branches löscht, überspringt die Prüfungen.
 
+Fehlen Python-Pakete, die ein Plugin benötigt, überspringt pytest die Tests dieses
+Plugins und nennt es am Ende mit den Befehlen zur Installation. Die Tests der Plugins,
+die mit dem Push geändert werden, laufen immer. Scheitern sie am fehlenden Paket, wird
+der Push abgelehnt.
+
 .. code::
 
    ── pre-push gate (shng) ────────────────────────────────────────

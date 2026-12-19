@@ -205,6 +205,12 @@ echo ""
 echo "  running tests ..."
 echo ""
 
+# tests of these plugins must run; other plugins with missing packages are skipped (plugins/conftest.py)
+if [ -f "\$CHECK" ]; then
+    SHNG_TEST_REQUIRED_PLUGINS="\$(printf '%s\n' "\$REFS" | "\$PYTHON" "\$CHECK" plugins --repo "\$PLUGINS_DIR" --from-pre-push --push-remote "\$1" --list-changed | tr '\n' ' ')"
+    export SHNG_TEST_REQUIRED_PLUGINS
+fi
+
 if ! "\$PYTEST" --tb=short -q; then
     echo ""
     echo "==> PUSH REJECTED: tests failed."

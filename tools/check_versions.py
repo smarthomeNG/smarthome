@@ -216,14 +216,20 @@ def _check_plugin(
     return found
 
 
-def check_plugins(repo: Path, base: str, head: str, core_version: str, skip: Collection[str] = ()) -> list[Finding]:
-    """Check the version bumps of all plugins in repo changed between base and head."""
+def changed_plugins(repo: Path, base: str, head: str) -> dict[str, list[str]]:
+    """Plugins in repo changed between base and head, with the paths of their changed files."""
     changed_files = _git(repo, 'diff', '--name-only', base, head).split('\n')
     by_plugin: dict[str, list[str]] = {}
     for path in filter(None, changed_files):
         top = path.split('/')[0]
         if '/' in path and _is_plugin_dir(top):
             by_plugin.setdefault(top, []).append(path)
+    return by_plugin
+
+
+def check_plugins(repo: Path, base: str, head: str, core_version: str, skip: Collection[str] = ()) -> list[Finding]:
+    """Check the version bumps of all plugins in repo changed between base and head."""
+    by_plugin = changed_plugins(repo, base, head)
     findings: list[Finding] = []
     for plugin in sorted(by_plugin):
         if plugin in skip:
@@ -448,7 +454,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         '--fix', action='store_true', help='plugins: write the demanded version bumps into the working tree'
     )
+    parser.add_argument(
+        '--list-changed', action='store_true', help='plugins: print the names of the changed plugins, check nothing'
+    )
     args = parser.parse_args(argv)
+    if args.list_changed and (args.target != 'plugins' or args.fix):
+        parser.error('--list-changed works on the plugins target without --fix')
     if args.fix and (args.target != 'plugins' or args.from_pre_push or not args.base or args.head != 'HEAD'):
         parser.error('--fix works on the plugins target with --base and the default --head')
 
@@ -458,6 +469,10 @@ def main(argv: list[str]) -> int:
         ranges = [(args.base, args.head)]
     else:
         parser.error('--base or --from-pre-push is required')
+    if args.list_changed:
+        for plugin in sorted({name for base, head in ranges for name in changed_plugins(args.repo, base, head)}):
+            print(plugin)
+        return 0
     findings = [f for base, head in ranges for f in _findings(args, base, head)]
     if args.fix:
         findings = apply_fixes(args.repo, args.head, findings)

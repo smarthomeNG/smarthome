@@ -653,6 +653,20 @@ class TestCommandLine(GitRepoTestCase):
         self.assertEqual(1, code)
         self.assertIn('ERROR foo: version 1.0.1 not bumped', out)
 
+    def test_list_changed_names_every_touched_plugin_and_checks_nothing(self):
+        base = self.commit({**self.plugin_files('1.0.0'), 'bar/plugin.yaml': 'plugin:\n', 'same/plugin.yaml': 'x: 1\n'})
+        head = self.commit(
+            {'foo/x.py': 'x = 1\n', 'bar/tests/test_bar.py': 'x = 1\n', 'README.md': 'x\n', '.github/x.yml': 'x: 1\n'}
+        )
+        line = f'refs/heads/work {head} refs/heads/work {base}\n'
+        with unittest.mock.patch('sys.stdin', io.StringIO(line)):
+            result = self.run_main('plugins', '--repo', self.repo, '--from-pre-push', '--list-changed')
+        self.assertEqual((0, 'bar\nfoo\n'), result)
+
+    def test_list_changed_is_only_available_for_plugins(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.tool.main(['core', '--repo', str(self.repo), '--base', 'HEAD', '--list-changed'])
+
     def test_from_pre_push_with_nothing_to_check_succeeds(self):
         with unittest.mock.patch('sys.stdin', io.StringIO('')):
             code, out = self.run_main(
