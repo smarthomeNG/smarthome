@@ -112,6 +112,7 @@
     "MAXIMUM VERSION": "Max. Version",
     "REQUIREMENTS": "Anforderungen",
     "NEWEST VERSION": "Neueste Version",
+    "PACKAGES_REQ_CORE": "Pakete, die der Core benötigt",
     "PACKAGES_REQ_PLUGINS": "Pakete die vom Core oder Plugins benötigt werden",
     "PACKAGES_REQ_DOCUMENTATION": "Pakete für den Bau der Dokumentation",
     "PACKAGES_REQ_TESTSUITE": "Pakete für die Testsuite",
@@ -193,10 +194,17 @@
     "CHOOSE_FILE": "Datei auswählen",
     "UPLOAD_RESTORE": "Hochladen & Wiederherstellen",
     "CANCEL": "Abbrechen",
-    "KNX_SUPPORT": "Lokaler Dienst für die KNX Unterstützung",
-    "OW_SUPPORT": "Lokaler Dienst für die 1-wire Unterstützung",
-    "MQTT_SUPPORT": "Lokaler Broker für die MQTT Unterstützung",
+    "KNX_SUPPORT": "Dienst für die KNX Unterstützung",
+    "OW_SUPPORT": "Dienst für die 1-wire Unterstützung",
+    "MQTT_SUPPORT": "Broker für die MQTT Unterstützung",
     "NODE_RED_SUPPORT": "Node-RED Dienst",
+    "OTBR_SUPPORT": "Thread Border Router",
+    "EBUS_SUPPORT": "Dienst für die eBus Unterstützung",
+    "ZIGBEE2MQTT_SUPPORT": "Zigbee2MQTT Bridge",
+    "REACHABLE": "Erreichbar",
+    "REACHABLE_AT": "Erreichbar unter {{address}}",
+    "NO_HELPERS": "Hier erscheinen Hilfsprogramme wie knxd oder mosquitto, sobald sie lokal laufen oder ein Plugin sie benötigt.",
+    "HELPERS_FAILED": "Der Status der Hilfsprogramme konnte nicht gelesen werden.",
     "PASSWORD_HASH": "Password-Hash erzeugen",
     "SHOW_PASSWORD": "Passwort anzeigen",
     "GENERATE_SECRET": "Zufälliges Secret erzeugen (256 Bit)",
@@ -282,6 +290,7 @@
     "SORT ALPHABETICAL TOOLTIP": "Geschwister auf jeder Ebene alphabetisch statt in Ladereihenfolge anzeigen (die oberste Ebene ist immer alphabetisch)",
     "MONITOR": "Überwachen",
     "MONITORED": "Überwacht",
+    "STOP MONITORING": "Nicht mehr überwachen",
     "RELOAD": "Aktualisieren",
     "ITEM DETAILS": "Item Informationen",
     "CHOOSE ITEM IN TREE": "Item im Baum auswählen um Details zu sehen!",
@@ -490,6 +499,8 @@
     "INACTIVE": "nicht Aktiv",
     "LAST_EXEC": "Letzte Ausführung",
     "NEXT_EXEC": "Nächste Ausführung",
+    "SECTION_TRIGGERS": "Auslöser",
+    "SECTION_GENERAL": "Allgemein",
     "PLUGIN_SPECIFIC": "Plugin spezifische Parameter",
     "PARAMETER": "Parameter",
     "VALUE": "Wert",
@@ -692,6 +703,7 @@
     "SYSTEM-PID": "Prozess-Id",
     "ACTIVE": "Aktiv",
     "TYPE": "Typ",
+    "RUNNING_TASKS": "Laufende Tasks",
     "RUNTIME": "Laufzeit",
     "STACK": "Stack",
     "RELOAD": "Aktualisieren",
@@ -764,6 +776,8 @@
     "SAVE_DEBUG_MODE": "Die Datei wurde gespeichert, aber SmartHomeNG wurde mit -d gestartet und nutzt eine eingebaute Debug-Logging-Konfiguration (alle Ausgaben auf die Konsole und in var/log/smarthome-debug.log). Die Datei wurde weder angewendet noch geprüft. SmartHomeNG ohne -d neu starten, um sie zu verwenden."
   },
   "BUTTON": {
+    "MORE": "Weitere Aktionen",
+    "BACK": "Zurück",
     "OK": "Ok",
     "CLOSE": "Schließen",
     "CHANGE": "Ändern",
@@ -879,5 +893,9 @@
     "FILE_EXISTS_TITLE": "Datei bereits vorhanden",
     "FILE_EXISTS_HINT": "Eine Datei namens '{{filename}}' ist bereits vorhanden.",
     "NO_DATA": "Keine Daten verfügbar"
+  },
+  "DRAFT": {
+    "NOT_SAVED": "Nicht gespeichert",
+    "RESUME": "Weiter bearbeiten"
   }
 }

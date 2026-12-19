@@ -111,6 +111,7 @@
     "MAXIMUM VERSION": "Vers. maximale",
     "REQUIREMENTS": "Exigences",
     "NEWEST VERSION": "Dernière version",
+    "PACKAGES_REQ_CORE": "Paquets requis par le core",
     "PACKAGES_REQ_PLUGINS": "Paquets nécessaires pour les extensions",
     "PACKAGES_REQ_DOCUMENTATION": "Paquets nécessaires pour la génération de la documentation",
     "PACKAGES_REQ_TESTSUITE": "Paquets pour la suite de tests",
@@ -182,10 +183,17 @@
     "CHOOSE_FILE": "Choisir",
     "UPLOAD_RESTORE": "Télécharger & Restaurer",
     "CANCEL": "Annuler",
-    "KNX_SUPPORT": "Service local pour le support KNX",
-    "OW_SUPPORT": "Service local pour le support 1-wire",
-    "MQTT_SUPPORT": "Courtier local pour le support MQTT",
+    "KNX_SUPPORT": "Service pour le support KNX",
+    "OW_SUPPORT": "Service pour le support 1-wire",
+    "MQTT_SUPPORT": "Courtier pour le support MQTT",
     "NODE_RED_SUPPORT": "Service Node-RED",
+    "OTBR_SUPPORT": "Routeur de bordure Thread",
+    "EBUS_SUPPORT": "Service pour le support eBus",
+    "ZIGBEE2MQTT_SUPPORT": "Passerelle Zigbee2MQTT",
+    "REACHABLE": "Joignable",
+    "REACHABLE_AT": "Joignable à {{address}}",
+    "NO_HELPERS": "Les programmes auxiliaires comme knxd ou mosquitto apparaissent ici dès qu'ils sont actifs sur cette machine ou qu'un plugin en a besoin.",
+    "HELPERS_FAILED": "L'état des programmes auxiliaires n'a pas pu être lu.",
     "PASSWORD_HASH": "Générer hachage de mot de passe",
     "SHOW_PASSWORD": "Afficher mot de passe",
     "GENERATE_SECRET": "Générer un secret aléatoire (256 bits)",
@@ -275,6 +283,7 @@
     "SORT ALPHABETICAL TOOLTIP": "Afficher les éléments de chaque niveau par ordre alphabétique au lieu de l'ordre de chargement (le premier niveau est toujours alphabétique)",
     "MONITOR": "Surveiller",
     "MONITORED": "Surveillé",
+    "STOP MONITORING": "Ne plus surveiller",
     "RELOAD": "Actualiser",
     "ITEM DETAILS": "Informations d'objet",
     "CHOOSE ITEM IN TREE": "Sélectionner objet dans l'arborescence pour afficher ses détails!",
@@ -473,6 +482,8 @@
     "INACTIVE": "inactif",
     "LAST_EXEC": "Dernière exécution",
     "NEXT_EXEC": "Prochaine exécution",
+    "SECTION_TRIGGERS": "Déclencheurs",
+    "SECTION_GENERAL": "Général",
     "PLUGIN_SPECIFIC": "Paramètres spécifiques à l'extension",
     "PARAMETER": "Paramètre",
     "VALUE": "Valeur",
@@ -665,6 +676,7 @@
     "SYSTEM-PID": "Id de processus",
     "ACTIVE": "Actif",
     "TYPE": "Type",
+    "RUNNING_TASKS": "Tâches en cours",
     "RUNTIME": "Durée d'exécution",
     "STACK": "Pile",
     "RELOAD": "Actualiser",
@@ -732,6 +744,8 @@
     "CONFIG_ERROR_TEXT": "Erreur trouvé dans fichier de configuration.\nFormat invalide du fichier de configuration.\n"
   },
   "BUTTON": {
+    "MORE": "Autres actions",
+    "BACK": "Retour",
     "OK": "Ok",
     "CLOSE": "Fermer",
     "CHANGE": "Changement",
@@ -847,5 +861,9 @@
     "FILE_EXISTS_TITLE": "Fichier déjà existant",
     "FILE_EXISTS_HINT": "Un fichier nommé '{{filename}}' existe déjà.",
     "NO_DATA": "Aucune donnée disponible"
+  },
+  "DRAFT": {
+    "NOT_SAVED": "Non enregistré",
+    "RESUME": "Continuer la modification"
   }
 }
