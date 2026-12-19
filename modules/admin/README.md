@@ -187,6 +187,11 @@ of that type, or read/write one with `?filename=`), plus the special cases `logg
 Server-Sent-Events (`modules/admin/api_stream.py`): `GET /api/stream/token` mints a short-lived,
 single-use token (JWT auth), `GET /api/stream?token=..` opens the event stream. Used for live item
 value monitoring and the System Overview page's resource-usage graphs.
+`PATCH /api/stream/{connectionId}` changes its subscriptions, `DELETE /api/stream/{connectionId}`
+ends it. Each open stream blocks one worker of its HTTP server, so each server accepts streams up to
+half its worker pool (at least one) and answers 503 above that.
+A client that asks for a lease (`GET /api/stream/token?lease=1`) has to send a `PATCH`, if need be an
+empty one, within the returned number of seconds (90), otherwise the server ends the stream.
 
 ##
 

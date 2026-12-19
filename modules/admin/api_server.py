@@ -37,6 +37,7 @@ import bin.shngversion
 import lib.daemon
 import lib.backup as backup
 from lib.constants import DIR_ETC, DIR_MODULES
+from lib.module import Modules
 from lib.plugin import Plugins
 from lib.shpypi import Shpypi
 from lib.syspower import PowerAction, is_supported, run_power_action
@@ -150,10 +151,6 @@ class ServerController(RESTResource):
             os.path.join(self._sh.get_basedir(), 'doc', 'user', 'build', 'html', 'index.html')
         )
 
-        response['daemon_knx'] = daemons.knx_daemon()
-        response['daemon_ow'] = daemons.onewire_daemon()
-        response['daemon_mqtt'] = daemons.mqtt_daemon()
-        response['daemon_node_red'] = daemons.node_red_daemon()
         response['backup_stem'] = ''
         try:
             response['backup_stem'] = self._sh._backup_name_stem
@@ -163,6 +160,16 @@ class ServerController(RESTResource):
         # response['pid'] = str(lib.daemon.read_pidfile(self._sh._pidfile))
         self.logger.info('ServerController.info(): response = {}'.format(response))
         return json.dumps(response)
+
+    # /api/server/services
+    def services(self):
+        """
+        return the state of the helper programs, see :func:`daemons.service_status`
+
+        :return: status dict with one daemons.ServiceStatus per program in 'services'
+        """
+        addons = daemons.loaded_addons(Plugins.get_instance(), Modules.get_instance())
+        return json.dumps({'services': daemons.service_status(addons)})
 
     # ======================================================================
     #  /api/server/status
@@ -393,6 +400,8 @@ class ServerController(RESTResource):
             return self.pypi()
         elif id == 'pull_status':
             return self.pull_status()
+        elif id == 'services':
+            return self.services()
 
         return None
 
@@ -432,6 +441,16 @@ class ServerController(RESTResource):
             ),
             method='get',
             path='/server/pull_status',
+            tags=['server'],
+        ),
+        ApiDoc(
+            summary=(
+                'State of the helper programs (knxd, owserver, mosquitto, ...) that run on the host or that a loaded '
+                'plugin or module needs: id, label (translation key), state running/reachable/inactive, detail '
+                '(program and version), address. Opens TCP connections, so it can take a moment.'
+            ),
+            method='get',
+            path='/server/services',
             tags=['server'],
         ),
     ]

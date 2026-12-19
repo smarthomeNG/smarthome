@@ -11,8 +11,7 @@ Auf dem Dienste Tab kann temporär die Sprache von SmartHomeNG umgeschaltet werd
 SmartHomeNG neu zu starten oder zu stoppen, den Core und die Plugins aus Git zu aktualisieren, den Rechner auszuschalten
 oder neu zu starten und Password-Hashes zu erzeugen (z.B. für das CLI Plugin).
 
-Weiterhin kann der Status einiger von Plugins genutzter Dienste angesehen werden, soweit diese Dienste auf dem selben
-Rechner laufen wie SmartHomeNG selbst.
+Weiterhin kann der Status einiger Hilfsprogramme angesehen werden, die von Plugins oder Modulen genutzt werden.
 
 
 Übersicht
@@ -81,8 +80,26 @@ Auf diesem Tab können folgende Funktionen ausgelöst werden:
    :class: screenshot
 
 
-In den folgenden Zeilen wird der Status diverser Dienste angezeigt, die optional benötigt werden (abhängig von den
-eingesetzten Plugins).
+.. index:: Hilfsprogramme; Admin GUI
+
+In den folgenden Zeilen wird der Status der Hilfsprogramme angezeigt: knxd/eibd, owserver (1-Wire), mosquitto (MQTT),
+Node-RED, OpenThread Border Router, ebusd und Zigbee2MQTT. Eine Zeile erscheint nur, wenn das Programm auf dem Rechner
+von SmartHomeNG läuft oder ein geladenes Plugin bzw. Modul es benötigt:
+
+* **knxd/eibd**: KNX Plugin mit ``provider: knxd``
+* **owserver**: 1-Wire Plugin
+* **mosquitto**: MQTT Modul
+* **OpenThread Border Router**: Matter Plugin mit aktivem Server, wenn ``server_otbr_rest_url`` vom Standardwert
+  abweicht
+* **ebusd**: eBus Plugin
+* **Zigbee2MQTT**: Zigbee2MQTT Plugin
+
+Der Status ist einer der folgenden:
+
+* Name und Version: das Programm läuft auf dem Rechner von SmartHomeNG
+* **Erreichbar**: das Programm läuft nicht auf diesem Rechner, antwortet aber unter der angezeigten Adresse. Bei
+  Zigbee2MQTT meldet die Bridge über MQTT, dass sie online ist.
+* **Nicht aktiv**: das Programm wird benötigt, antwortet aber nicht
 
 Außerdem ist es möglich zu einem Passwort einen gesalzenen Hash Wert zu erzeugen, um diesen in der Konfiguration von
 Plugins oder als ``hashed_password`` des http Moduls zu speichern. Für die Passworte, die in der Systemkonfiguration des

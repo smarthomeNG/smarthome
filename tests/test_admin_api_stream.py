@@ -9,14 +9,17 @@ convention as test_api_items.py.
 
 Coverage
 --------
-Stream tokens: mint/consume, single-use, expiry, client id carried through.
+Stream tokens: mint/consume, single-use, expiry, purge of expired tokens,
+    client id carried through.
 Stream lifecycle: idle streams emit keepalive comments, a new stream of a
     client evicts that client's older streams, streams without client id
     and streams of other clients are left alone.
 Item subscriptions: add registers a real method trigger, remove
-    deregisters it, a fired trigger enqueues the expected event shape.
+    deregisters it, subscribing and a fired trigger enqueue the expected
+    event shape.
 Series subscriptions: add/remove bookkeeping, due-series polling enqueues
-    the expected event shape and advances next_poll.
+    the expected event shape and advances next_poll, also if there is no data
+    to send.
 edit(): PATCH applies add/removeItems and add/removeSeries; unknown
     connection id raises 404; addItems paths naming no item come back in
     unknownItems, but only once item definitions are loaded.
@@ -31,7 +34,7 @@ import sys
 import time
 import unittest
 from datetime import timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -46,7 +49,7 @@ import lib.item.item
 import lib.item.items
 from lib.item.items import Items
 import modules.admin.api_stream as api_stream
-from modules.admin.api_stream import StreamController
+from modules.admin.api_stream import StreamController, StreamGrant
 from tests.mock.core import MockSmartHome
 
 
@@ -104,22 +107,35 @@ class TestStreamTokens(_Base):
     def test_minted_token_is_consumable_once(self):
         token = self.controller._mint_stream_token()
 
-        self.assertEqual(self.controller._consume_stream_token(token), (True, None))
-        self.assertEqual(self.controller._consume_stream_token(token), (False, None))
+        grant = self.controller._consume_stream_token(token)
+        assert grant is not None
+        self.assertIsNone(grant.client_id)
+        self.assertIsNone(self.controller._consume_stream_token(token))
 
     def test_unknown_token_is_rejected(self):
-        self.assertEqual(self.controller._consume_stream_token('does-not-exist'), (False, None))
+        self.assertIsNone(self.controller._consume_stream_token('does-not-exist'))
 
     def test_expired_token_is_rejected(self):
         token = self.controller._mint_stream_token()
-        self.controller._stream_tokens[token] = (time.time() - 1, None)
+        self.controller._stream_tokens[token] = StreamGrant(time.time() - 1)
 
-        self.assertEqual(self.controller._consume_stream_token(token), (False, None))
+        self.assertIsNone(self.controller._consume_stream_token(token))
+
+    def test_minting_purges_expired_tokens(self):
+        with patch.object(api_stream, 'STREAM_TOKEN_TTL', -1):
+            for _ in range(3):
+                self.controller._mint_stream_token()
+
+        token = self.controller._mint_stream_token()
+
+        self.assertEqual(list(self.controller._stream_tokens), [token])
 
     def test_token_carries_client_id(self):
         token = self.controller._mint_stream_token('page-1')
 
-        self.assertEqual(self.controller._consume_stream_token(token), (True, 'page-1'))
+        grant = self.controller._consume_stream_token(token)
+        assert grant is not None
+        self.assertEqual(grant.client_id, 'page-1')
 
 
 class TestStreamLifecycle(_Base):
@@ -205,6 +221,7 @@ class TestItemSubscriptions(_Base):
     def test_trigger_fire_enqueues_item_event(self):
         item = _item(self.sh, 'a')
         self.controller._add_item_subscription(self.entry, 'a')
+        self.assertEqual(self.entry['queue'].get_nowait()['value'], 0)
 
         item(42, 'test_caller')
 
@@ -262,6 +279,64 @@ class TestSeriesSubscriptions(_Base):
         item.series.assert_called_once_with('avg', '48h', 'now', 10)
         self.assertEqual(self.entry['series']['s1']['next_poll'], update_at)
         self.assertGreater(self.entry['series']['s1']['next_poll'], self.sh.shtime.now())
+
+    def test_every_poll_asks_for_the_whole_period(self):
+        series = MagicMock(
+            side_effect=lambda *args: {'update': self.controller.module.shtime.now(), 'series': [[0, 1]]}
+        )
+        self._item_with_series(series)
+        self.controller._streams['conn-1'] = self.entry
+        self.controller._add_series_subscription(
+            self.entry, {'sid': 's1', 'item': 'a', 'series': 'avg', 'start': '48h', 'end': 'now', 'count': 10}
+        )
+
+        for _ in range(2):
+            self.controller._poll_due_series('conn-1', self.entry['queue'])
+
+        self.assertEqual(series.call_args_list, [call('avg', '48h', 'now', 10)] * 2)
+
+    def _poll_twice(self, item_path):
+        """Poll the series subscription of *item_path* twice; it must be left waiting, with nothing to send."""
+        connection_id = 'conn-1'
+        self.controller._streams[connection_id] = self.entry
+        self.controller._add_series_subscription(self.entry, {'sid': 's1', 'item': item_path})
+
+        self.controller._poll_due_series(connection_id, self.entry['queue'])
+        self.controller._poll_due_series(connection_id, self.entry['queue'])
+
+        self.assertGreater(self.entry['series']['s1']['next_poll'], self.controller.module.shtime.now())
+        self.assertTrue(self.entry['queue'].empty())
+
+    def _item_with_series(self, series):
+        """Create item ``a`` with *series* standing in for the database plugin's method."""
+        item = _item(self.sh, 'a')
+        patcher = patch.object(item, 'series', series, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_empty_reply_is_not_polled_again_at_once(self):
+        series = MagicMock(return_value=None)
+        self._item_with_series(series)
+
+        self._poll_twice('a')
+
+        series.assert_called_once()
+
+    def test_failing_query_is_not_polled_again_at_once(self):
+        series = MagicMock(side_effect=RuntimeError('database gone'))
+        self._item_with_series(series)
+
+        self._poll_twice('a')
+
+        series.assert_called_once()
+
+    def test_item_without_series_is_not_polled_again_at_once(self):
+        _item(self.sh, 'a')
+
+        self._poll_twice('a')
+
+    def test_missing_item_is_not_polled_again_at_once(self):
+        self._poll_twice('does.not.exist')
 
     def test_poll_due_series_skips_not_yet_due(self):
         item = _item(self.sh, 'a')
@@ -375,8 +450,9 @@ class TestStartupSubscriptions(_Base):
 
         self._finish_item_loading('a')
 
-        event = self.controller._streams['conn-1']['queue'].get_nowait()
-        self.assertEqual(event, {'type': 'unknownItems', 'paths': ['gone.item']})
+        events = self.controller._streams['conn-1']['queue']
+        self.assertEqual(events.get_nowait()['path'], 'a')
+        self.assertEqual(events.get_nowait(), {'type': 'unknownItems', 'paths': ['gone.item']})
 
     def test_pending_path_removed_before_loading_is_not_subscribed(self):
         self._edit_add_items(['a'])

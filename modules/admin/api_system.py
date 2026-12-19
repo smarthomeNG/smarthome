@@ -35,7 +35,6 @@ import json
 import cherrypy
 
 import bin.shngversion as shngversion
-from . import daemons
 from .rest import ApiDoc, RESTResource
 
 # import bin.shngversion
@@ -172,12 +171,6 @@ class SystemController(RESTResource):
         response['tzname'] = str(self.module.shtime.tzname())
         response['tznameST'] = str(self.module.shtime.tznameST())
         response['tznameDST'] = str(self.module.shtime.tznameDST())
-
-        # Dienste
-        response['daemon_knx'] = daemons.knx_daemon()
-        response['daemon_ow'] = daemons.onewire_daemon()
-        response['daemon_mqtt'] = daemons.mqtt_daemon()
-        response['daemon_node_red'] = daemons.node_red_daemon()
 
         # Python
         response['pyversion'] = pyversion
