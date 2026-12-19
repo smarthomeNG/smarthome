@@ -166,6 +166,12 @@ HOOK
 # git feeds the pushed refs on stdin; keep them for the version check below
 REFS="\$(cat)"
 
+# deleting branches pushes no code, so there is nothing to check
+if [ -n "\$REFS" ] && ! printf '%s\n' "\$REFS" | grep -qvE '^[^ ]+ 0+ '; then
+    echo "pre-push gate: only deletions, checks skipped"
+    exit 0
+fi
+
 PLUGINS_DIR="\$(git rev-parse --show-toplevel)"
 cd "\$PLUGINS_DIR" || exit 1
 

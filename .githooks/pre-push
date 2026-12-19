@@ -16,6 +16,12 @@ if [ -x "$LOCAL_HOOK" ]; then
     printf '%s\n' "$REFS" | "$LOCAL_HOOK" "$@" || exit $?
 fi
 
+# deleting branches pushes no code, so there is nothing to check
+if [ -n "$REFS" ] && ! printf '%s\n' "$REFS" | grep -qvE '^[^ ]+ 0+ '; then
+    echo "pre-push gate: only deletions, checks skipped"
+    exit 0
+fi
+
 # switch to shng root dir for checks/tests to run properly
 SHNG_DIR="$(git rev-parse --show-toplevel)"
 cd "$SHNG_DIR" || exit 1

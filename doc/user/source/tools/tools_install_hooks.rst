@@ -61,6 +61,7 @@ die Code-Prüfung einen fehlerhaften PR blockiert.
 
 Vor jedem ``git push`` wird die Testsuite
 ausgeführt. Schlägt sie fehl, wird der Push **abgelehnt**.
+Ein Push, der nur Branches löscht, überspringt die Prüfungen.
 
 .. code::
 
