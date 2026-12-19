@@ -15,6 +15,8 @@ from tests import common
 
 common.register_shng_log_levels()
 
+import lib.module
+import lib.plugin
 from modules.admin import daemons
 from modules.admin.api_server import ServerController
 
@@ -217,9 +219,13 @@ class TestEndpoint(ServicesTestCase):
         class Module:
             _sh = Sh()
 
-        with patch.object(daemons, 'list_processes', lambda: [process('ebusd')]):
-            with patch.object(daemons, 'shell_output', lambda cmd, include_stderr=False: ''):
-                response = json.loads(str(ServerController(Module()).read('services')))
+        with (
+            patch.object(lib.plugin, '_plugins_instance', None),
+            patch.object(lib.module, '_modules_instance', None),
+            patch.object(daemons, 'list_processes', lambda: [process('ebusd')]),
+            patch.object(daemons, 'shell_output', lambda cmd, include_stderr=False: ''),
+        ):
+            response = json.loads(str(ServerController(Module()).read('services')))
         self.assertEqual(['ebus'], [row['id'] for row in response['services']])
 
 

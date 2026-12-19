@@ -22,8 +22,10 @@
 
 import logging
 
+from lib.model.module import Module
 
-class dummy:
+
+class dummy(Module):
     version = '1.x.y'
     longname = 'Dummy module for SmartHomeNG'
 
