@@ -472,6 +472,38 @@ class ItemsController(RESTResource, ItemData):
         )
     ]
 
+    # GET /api/items/{item_path}/editable_config
+    def editable_config(self, id, *vpath, **params):
+        """
+        Handle GET requests for the /editable_config sub-resource.
+
+        Returns the item's complete attribute set (core + generic), safe to send back as "config" of
+        PATCH /api/items/{item_path}. Reads and parses the item's definition file.
+
+        :raises cherrypy.HTTPError: 404 if there is no such item
+        """
+        if self.items is None:
+            self.items = Items.get_instance()
+
+        item = self.items.return_item(id)
+        if item is None:
+            raise cherrypy.HTTPError(404, f"Item '{id}' not found")
+
+        self.logger.info(f'ItemsController GET /api/items/{id}/editable_config')
+        return json.dumps(self.items.current_config_for_edit(item))
+
+    editable_config.expose_resource = True
+    editable_config.authentication_needed = True
+    editable_config.api_doc = [
+        ApiDoc(
+            summary='Complete attribute set of an item, to prefill the edit dialog',
+            method='get',
+            path='/items/{itemPath}/editable_config',
+            tags=['items'],
+            params=[ApiParam(name='itemPath', location='path', required=True)],
+        )
+    ]
+
     # ======================================================================
     #  POST /api/items/{item_path}/remove_references
     #

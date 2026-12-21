@@ -358,6 +358,7 @@
     "EDIT_ITEM_ATTRIBUTES": "Item-Attribute bearbeiten",
     "EDIT_SUCCESS_TITLE": "Item aktualisiert",
     "EDIT_FAILED": "Item konnte nicht aktualisiert werden",
+    "EDIT_LOAD_FAILED": "Item-Attribute konnten nicht gelesen werden",
     "CURRENT_PATH": "Aktueller Pfad",
     "NAME_OR_PATH": "Name (oder vollständiger neuer.Pfad)",
     "NEW_PATH": "Neuer Pfad",

@@ -350,6 +350,7 @@
     "EDIT_ITEM_ATTRIBUTES": "Modifier les attributs de l'item",
     "EDIT_SUCCESS_TITLE": "Item mis à jour",
     "EDIT_FAILED": "Impossible de mettre à jour l'item",
+    "EDIT_LOAD_FAILED": "Impossible de lire les attributs de l'item",
     "CURRENT_PATH": "Chemin actuel",
     "NAME_OR_PATH": "Nom (ou chemin.complet complet)",
     "NEW_PATH": "Nouveau chemin",

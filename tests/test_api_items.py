@@ -95,29 +95,33 @@ class TestReadAttributes(_Base):
         self.assertIn('en', result['autotimer']['description'])
 
 
-class TestReadItemDetail(_Base):
-    def test_read_includes_editable_config_with_core_attributes(self):
-        with self._post_body({'config': {'type': 'num', 'eval': '1', 'cycle': '30'}}):
+class TestEditableConfig(_Base):
+    def _create(self, config):
+        with self._post_body({'config': config}):
             self.controller.add(id='target')
+
+    def test_editable_config_holds_core_and_generic_attributes(self):
+        self._create({'type': 'num', 'eval': '1', 'cycle': '30', 'my_custom_attr': 'x'})
+
+        result = json.loads(self.controller.editable_config('target'))
+
+        self.assertEqual(result, {'type': 'num', 'eval': '1', 'cycle': '30', 'my_custom_attr': 'x'})
+
+    def test_editable_config_of_unknown_item_is_404(self):
+        with self.assertRaises(cherrypy.HTTPError) as ctx:
+            self.controller.editable_config('nope')
+
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_item_detail_does_not_read_the_item_file(self):
+        self._create({'type': 'num', 'eval': '1'})
+        item_file = os.path.join(self.tmpdir.name, 'created.yaml')
+        with open(item_file, 'w') as f:
+            f.write('{ not yaml')
 
         result = json.loads(self.controller.read(id='target'))[0]
 
-        self.assertEqual(result['editable_config']['type'], 'num')
-        self.assertEqual(result['editable_config']['eval'], '1')
-        self.assertEqual(result['editable_config']['cycle'], '30')
-
-    def test_editable_config_is_distinct_from_the_generic_config_field(self):
-        # 'config' stays item.conf-only (generic/plugin attrs, used by the
-        # existing read-only attributes table) — editable_config is the new,
-        # separate, complete attribute set meant for pre-populating an edit form.
-        with self._post_body({'config': {'type': 'num', 'eval': '1', 'my_custom_attr': 'x'}}):
-            self.controller.add(id='target')
-
-        result = json.loads(self.controller.read(id='target'))[0]
-
-        self.assertNotIn('eval', result['config'])
-        self.assertIn('eval', result['editable_config'])
-        self.assertEqual(result['config']['my_custom_attr'], 'x')
+        self.assertNotIn('editable_config', result)
 
 
 class TestAdd(_Base):

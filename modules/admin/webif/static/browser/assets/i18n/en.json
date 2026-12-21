@@ -358,6 +358,7 @@
     "EDIT_ITEM_ATTRIBUTES": "Edit item attributes",
     "EDIT_SUCCESS_TITLE": "Item updated",
     "EDIT_FAILED": "Could not update item",
+    "EDIT_LOAD_FAILED": "Could not read the item attributes",
     "CURRENT_PATH": "Current path",
     "NAME_OR_PATH": "Name (or full new.path)",
     "NEW_PATH": "New path",
