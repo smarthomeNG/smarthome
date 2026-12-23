@@ -9,10 +9,15 @@ These three attributes can be reference targets and reference sources, next to
 the plugin-specific attributes that support references already.
 """
 
+import contextlib
+import logging
 import os
+import signal
 import sys
 import unittest
 from collections import OrderedDict
+from collections.abc import Callable
+from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -45,6 +50,22 @@ def _build(sh, path, conf):
     return item
 
 
+@contextlib.contextmanager
+def _time_limit(seconds=1.0):
+    """Fail the test instead of hanging if the enclosed code does not end within *seconds*."""
+
+    def expired(signum, frame):
+        raise AssertionError(f'did not end within {seconds} s')
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         _reset()
@@ -53,7 +74,7 @@ class _Base(unittest.TestCase):
     def tearDown(self):
         _reset()
 
-    def build(self, conf, path='top'):
+    def build(self, conf, path='top') -> Callable[[str], Any]:
         _build(self.sh, path, conf)
         return self.sh.items.return_item
 
@@ -160,6 +181,44 @@ class TestPlaceholders(_Base):
 
         self.assertNotIn('description_', get('top.child').conf)
         self.assertNotIn('description', get('top.child').conf)
+
+
+class TestPlaceholderCycle(_Base):
+    """A placeholder whose value leads back to itself is replaced by an empty text and logged."""
+
+    def conf_of(self, conf):
+        with _time_limit(), self.assertLogs('lib.item', logging.ERROR) as logs:
+            get = self.build(conf)
+        self.assertIn('refers to itself', logs.output[0])
+        return get('top').conf
+
+    def test_direct(self):
+        self.assertEqual(self.conf_of({'my_x_': 'a{.:my_x_}b'}), {'my_x': 'ab'})
+
+    def test_direct_without_attribute_name(self):
+        self.assertEqual(self.conf_of({'my_x_': 'a{.:.}b'}), {'my_x': 'ab'})
+
+    def test_indirect(self):
+        conf = self.conf_of({'my_x_': 'x{.:my_y_}', 'my_y_': 'y{.:my_z_}', 'my_z_': 'z{.:my_x_}'})
+        self.assertEqual(conf['my_x'], 'xyz')
+
+    def test_value_containing_its_own_reference(self):
+        self.assertEqual(self.conf_of({'my_x': '{.:my_x}', 'my_y_': 'a{.:my_x}b'})['my_y'], 'ab')
+
+    def test_value_of_the_parent_containing_its_own_reference(self):
+        with _time_limit(), self.assertLogs('lib.item', logging.ERROR):
+            get = self.build({'my_x': '{..:my_x}', 'child': {'my_y_': 'a{..:my_x}b'}})
+        self.assertEqual(get('top.child').conf['my_y'], 'ab')
+
+    def test_base_text_attribute(self):
+        with _time_limit(), self.assertLogs('lib.item', logging.ERROR):
+            get = self.build({'my_x': '{.:my_x}', 'name_': 'a{.:my_x}b'})
+        self.assertEqual(get('top').property.name, 'ab')
+
+    def test_repeated_reference_is_not_a_cycle(self):
+        with _time_limit(), self.assertNoLogs('lib.item', logging.ERROR):
+            get = self.build({'my_x': '1', 'my_z': '<{.:my_x}>', 'my_y_': '{.:my_x}{.:my_z}{.:my_x}{.:my_z}'})
+        self.assertEqual(get('top').conf['my_y'], '1<1>1<1>')
 
 
 class TestPlaceholdersWithInstanceName(_Base):

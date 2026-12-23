@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # vim: set encoding=utf-8 tabstop=4 softtabstop=4 shiftwidth=4 expandtab
-"""Items and running plugins (real SmartPlugin): deleting items."""
+"""Items and running plugins (real SmartPlugin): deleting items, and plugins failing on an item."""
 
 import os
 import sys
@@ -39,6 +39,11 @@ class _Plugin(SmartPlugin):
         if f'my_{self.get_shortname()}' in item.conf:
             self.add_item(item)
             return self.update_item
+
+
+class _FailingPlugin(_Plugin):
+    def parse_item(self, item):
+        raise KeyError('no such device')
 
 
 class _Base(unittest.TestCase):
@@ -93,6 +98,22 @@ class TestDeleteItem(_Base):
         self.items.remove_item(item, persist=False)
 
         self.assertEqual(1, self.plugin.runs)
+
+
+class TestFailingPlugin(_Base):
+    def test_item_and_children_are_created_and_bound_to_the_other_plugins(self):
+        self.add_plugin(_FailingPlugin('broken'))
+        working = self.add_plugin(_Plugin('one'))
+
+        with self.assertLogs('lib.item', 'ERROR') as logs:
+            item = self.create('parent', my_one='1', child={'type': 'num', 'my_one': '1'})
+
+        child = self.items.return_item('parent.child')
+        self.assertIsNotNone(child)
+        self.assertCountEqual([item, child], working.get_item_list())
+        self.assertIn(working.update_item, item.get_method_triggers())
+        for text in ('broken', 'parent.child', 'no such device'):
+            self.assertIn(text, logs.output[0])
 
 
 if __name__ == '__main__':

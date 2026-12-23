@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -206,6 +207,23 @@ class TestInitItems(_Base):
         self.items._init_items(batch, on_phase=phases.append)
 
         self.assertEqual(['prerun', 'start scheduler', 'eval-run'], phases)
+
+    def test_failing_item_does_not_keep_the_others_from_being_initialized(self):
+        items: Any = self.items
+        batch: list[Any] = self.make_items('bad', 'good')
+
+        def fail():
+            raise ValueError('invalid crontab')
+
+        batch[0]._init_start_scheduler = fail
+        with self.assertLogs('lib.item.items', 'ERROR') as logs:
+            errors = items._init_items(batch)
+
+        self.assertEqual(['bad'], [error.path for error in errors])
+        self.assertIn('bad', logs.output[0])
+        self.assertIn('invalid crontab', logs.output[0])
+        self.assertIn(('_init_start_scheduler', 'good'), self.calls)
+        self.assertIn(('_init_run', 'good'), self.calls)
 
 
 if __name__ == '__main__':

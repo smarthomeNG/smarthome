@@ -20,7 +20,8 @@
 #########################################################################
 
 """
-Item lifecycle helpers extracted from lib/item/item.py. remove() tears an
+Item lifecycle helpers extracted from lib/item/item.py. bind_to_plugins()
+passes an item to the plugins for parsing. remove() tears an
 item down: own scheduler jobs, an in-progress fade, its parent's child
 collection, any sh/items attribute binding, other items' trigger lists -
 then notifies every loaded plugin so each can release its own references.
@@ -28,9 +29,36 @@ then notifies every loaded plugin so each can release its own references.
 
 import logging
 
-from lib.constants import PLUGIN_REMOVE_ITEM
+from lib.constants import PLUGIN_PARSE_ITEM, PLUGIN_REMOVE_ITEM
 
 logger = logging.getLogger('lib.item')
+
+
+def bind_to_plugins(item):
+    """
+    Call ``parse_item()`` of every loaded plugin for *item* and register the returned update triggers
+
+    A failing plugin is logged and skipped, *item* stays usable for the other plugins.
+
+    :param item: the item to bind to the plugins
+    """
+    for plugin in item.plugins.return_plugins():
+        if not hasattr(plugin, PLUGIN_PARSE_ITEM):
+            continue
+        try:
+            update = plugin.parse_item(item)
+        except Exception as e:
+            logger.exception(
+                f"Item '{item.property.path}': plugin '{plugin.get_shortname()}' failed in parse_item() and does "
+                f'not use the item: {e.__class__.__name__}: {e}'
+            )
+            continue
+        if update:
+            try:
+                plugin.add_item(item, updating=True)
+            except Exception:
+                pass
+            item.add_method_trigger(update)
 
 
 def _remove_scheduler_jobs(item):

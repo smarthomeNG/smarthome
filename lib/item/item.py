@@ -65,7 +65,6 @@ from lib.constants import (
     KEY_INSTANCE,
     KEY_VALUE,
     KEY_INITVALUE,
-    PLUGIN_PARSE_ITEM,
     KEY_AUTOTIMER,
     KEY_ON_UPDATE,
     KEY_ON_CHANGE,
@@ -161,11 +160,12 @@ from ._internal._parsing import (
     build_trigger_condition_eval as _build_trigger_condition_eval,
     get_attribute_value as _get_attribute_value_fn,
     apply_base_text as _apply_base_text,
+    expand_placeholders as _expand_placeholders,
     build_on_xx_list as _build_on_xx_list_fn,
     init_prerun as _init_prerun_fn,
     check_item_name_collision as _check_item_name_collision,
 )
-from ._internal._lifecycle import remove as _remove_item
+from ._internal._lifecycle import bind_to_plugins as _bind_to_plugins, remove as _remove_item
 from ._internal._navigation import (
     return_parent_item as _return_parent_item,
     is_top_of_item_tree as _is_top_of_item_tree_fn,
@@ -410,16 +410,7 @@ class Item:
         #############################################################
         # Plugins
         #############################################################
-        for plugin in self.plugins.return_plugins():
-            # plugin.xxx = []  # Empty reference list list of items
-            if hasattr(plugin, PLUGIN_PARSE_ITEM):
-                update = plugin.parse_item(self)
-                if update:
-                    try:
-                        plugin.add_item(self, updating=True)
-                    except Exception:
-                        pass
-                    self.add_method_trigger(update)
+        _bind_to_plugins(self)
 
     def _apply_config(self, config):
         """
@@ -721,19 +712,7 @@ class Item:
             name, at, instance = attr.partition('@')
             if attr.endswith('_') or name.endswith('_'):
                 # Only for attributes which's name ends with an underline
-                attr_value = str(self.conf[attr])
-                while attr_value.find('{') > -1:
-                    wrk = attr_value.split('{')[1]
-                    if wrk.find('}') > -1:
-                        # varname = attr_value.split('{')[1].split('}')[0]
-                        varname = wrk.split('}')[0]
-                        value = self._get_attribute_value(varname, current_attr=attr)
-                        attr_value = attr_value.replace('{' + varname + '}', value)
-                    else:
-                        logger.warning(
-                            f'Item {self._path}, attribute {attr}: ' + "Invalid var definition - '}' is missing"
-                        )
-                        break
+                attr_value = _expand_placeholders(self, attr, str(self.conf[attr]))
 
                 # store resolved attribute value under name w/o underline
                 self.conf[attr[:-1] if attr.endswith('_') else name[:-1] + at + instance] = attr_value

@@ -70,12 +70,16 @@ from lib.constants import (
     KEY_EVAL_TRIGGER,
     KEY_INSTANCE,
     KEY_TRIGGER,
-    PLUGIN_PARSE_ITEM,
     PLUGIN_REMOVE_ITEM,
     PLUGIN_RENAME_ITEM,
 )
 from lib.item._internal._instance import inheriting_descendants, refresh_inherited_instance
-from lib.item._internal._lifecycle import _detach_from_other_items_triggers, _remove_scheduler_jobs, _stop_fading
+from lib.item._internal._lifecycle import (
+    _detach_from_other_items_triggers,
+    _remove_scheduler_jobs,
+    _stop_fading,
+    bind_to_plugins,
+)
 from lib.item._internal._parsing import check_item_name_collision, wire_incoming_triggers
 from lib.item._internal._pathresolution import get_absolutepath, split_destitem_from_value
 from lib.item._internal._treediff import (
@@ -421,7 +425,9 @@ class Items:
         )
         return ParsedItemTree(conf=conf, errors=tuple(errors))
 
-    def _init_items(self, items: Iterable[Item], on_phase: Callable[[str], None] | None = None) -> None:
+    def _init_items(
+        self, items: Iterable[Item], on_phase: Callable[[str], None] | None = None
+    ) -> list[ItemCreateError]:
         """
         Run the post-construction init phases over a batch of items: prerun (eval and trigger wiring), then
         incoming trigger wiring, then scheduler start, then the initial eval run.
@@ -434,15 +440,24 @@ class Items:
         :param items: the items to initialize (the whole tree at startup, a newly created subtree otherwise); read
                       once, so a generator such as :meth:`return_items` is fine
         :param on_phase: called with ``'prerun'``, ``'start scheduler'`` and ``'eval-run'`` before the respective phase
+        :return: the errors of items that failed in a phase; they are logged and the other items are initialized
         """
 
         items = list(items)
+        errors: list[ItemCreateError] = []
+
+        def run(item: Item, name: str, method_name: str, **kwargs: bool) -> None:
+            try:
+                getattr(item, method_name)(**kwargs)
+            except Exception as e:
+                self.logger.error(f"Item {item.property.path}: initialization failed in phase '{name}': {e}")
+                errors.append(ItemCreateError(item.property.path, str(e)))
 
         def run_phase(name: str, method_name: str) -> None:
             if on_phase is not None:
                 on_phase(name)
             for item in items:
-                getattr(item, method_name)()
+                run(item, name, method_name)
 
         run_phase('prerun', '_init_prerun')
         wired = self._wire_incoming_triggers(items)
@@ -450,9 +465,10 @@ class Items:
         run_phase('eval-run', '_init_run')
         for item in wired:
             if item._eval_magic is not None:
-                item._init_run(ignore_changes=True)
+                run(item, 'eval-run', '_init_run', ignore_changes=True)
             elif item._initial_eval_pending():
-                item._init_run()
+                run(item, 'eval-run', '_init_run')
+        return errors
 
     def _wire_incoming_triggers(self, batch: list[Item]) -> list[Item]:
         """
@@ -668,7 +684,9 @@ class Items:
         if item is None:
             return None
 
-        self._init_items(list(_flatten_with_children(item)))
+        errors = self._init_items(_flatten_with_children(item))
+        if errors:
+            raise ValueError('; '.join(f"Item '{error.path}': {error.message}" for error in errors))
 
         return item
 
@@ -997,30 +1015,6 @@ class Items:
                         f"Plugin '{plugin}' remove_item() failed for edit of item '{item.property.path}': {e}"
                     )
 
-    def _plugins_parse_item(self, item):
-        """
-        Call plugin.parse_item() of every loaded plugin for *item* and register the returned update triggers
-
-        A failing plugin is logged and skipped.
-
-        :param item: the item to bind to the plugins
-        """
-        for plugin in item.plugins.return_plugins():
-            if hasattr(plugin, PLUGIN_PARSE_ITEM):
-                update = None
-                try:
-                    update = plugin.parse_item(item)
-                except Exception as e:
-                    self.logger.warning(
-                        f"Plugin '{plugin}' parse_item() failed for edit of item '{item.property.path}': {e}"
-                    )
-                if update:
-                    try:
-                        plugin.add_item(item, updating=True)
-                    except Exception:
-                        pass
-                    item.add_method_trigger(update)
-
     def _resume_plugins(self, plugins, operation):
         """
         Start those of *plugins* again that an item operation has stopped; a failing plugin is logged and skipped
@@ -1053,7 +1047,7 @@ class Items:
                 self._plugins_remove_item(child)
             refresh_inherited_instance(child)
             if notify_plugins:
-                self._plugins_parse_item(child)
+                bind_to_plugins(child)
 
     @_exclusive_item_operation
     def edit_item(self, item, config, notify_plugins=True):
@@ -1189,7 +1183,7 @@ class Items:
             if notify_plugins:
                 # Rebind to plugins per the NEW config — mirrors the same loop
                 # Item.__init__ runs inline for a freshly constructed item.
-                self._plugins_parse_item(item)
+                bind_to_plugins(item)
 
             self._refresh_inherited_instances(item, old_instance, notify_plugins)
         finally:

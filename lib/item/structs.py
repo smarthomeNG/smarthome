@@ -23,6 +23,8 @@ import logging
 import collections
 import os
 import copy
+from collections.abc import Iterator
+from typing import NamedTuple
 
 import lib.shyaml as shyaml
 from lib.config import sanitize_items
@@ -35,6 +37,29 @@ logger = logging.getLogger(__name__)
 # -----------------------------------------------------------------------------------------
 
 struct_merge_lists = True
+
+
+class StructReference(NamedTuple):
+    """A single ``struct`` reference inside a struct definition."""
+
+    struct_name: str
+    """name of the struct definition holding the reference"""
+    path: tuple[str, ...]
+    """path of the item holding the reference inside that definition, empty for its top level"""
+    substruct_name: str
+    """the reference as written in the definition"""
+    target_name: str
+    """name of the referenced struct definition"""
+    target_path: tuple[str, ...]
+    """path of the referenced item inside that definition, empty for the whole struct"""
+
+    def includes(self, other: 'StructReference') -> bool:
+        """True if *other* is part of what this reference inserts."""
+        return other.struct_name == self.target_name and other.path[: len(self.target_path)] == self.target_path
+
+    def includes_in_child(self, other: 'StructReference') -> bool:
+        """True if *other* is part of what this reference inserts and sits in a child item there."""
+        return self.includes(other) and other.path != self.target_path
 
 
 class Structs:
@@ -184,6 +209,7 @@ class Structs:
             import time
 
             start = time.perf_counter()
+            self._drop_circular_references()
             for struct_name in self._struct_definitions:
                 if struct_name not in self._finalized_structs:
                     # self.logger.dbghigh(f"- processing struct '{struct_name}'")
@@ -292,6 +318,101 @@ class Structs:
     #   The following methods are used to resolve nested struct definitions
     #   after loading all struct definitions from file(s)
 
+    @staticmethod
+    def _key_prefix(struct_name: str) -> str:
+        """
+        Return the prefix that references starting with '.' get inside the struct *struct_name*
+
+        :param struct_name: full name of the struct
+        :return: 'my.<file>' for a user struct, the plugin name for the struct of a plugin
+        """
+        prefixes = struct_name.split('.')
+        return '.'.join(prefixes[:2]) if prefixes[0] == 'my' else prefixes[0]
+
+    def _struct_references(self, struct_name: str, node: dict, path: tuple[str, ...] = ()) -> Iterator[StructReference]:
+        """
+        Yield the resolvable struct references in *node* and its child items
+
+        :param struct_name: name of the struct definition *node* belongs to
+        :param node: the struct definition or a part of it
+        :param path: path of *node* inside the definition
+        """
+        for key, value in node.items():
+            if isinstance(value, dict):
+                yield from self._struct_references(struct_name, value, (*path, key))
+            elif key == 'struct':
+                for name in value if isinstance(value, list) else [value]:
+                    if not isinstance(name, str):
+                        continue
+                    full_name = self._key_prefix(struct_name) + name if name.startswith('.') else name
+                    if full_name in self._struct_definitions:
+                        yield StructReference(struct_name, path, name, full_name, ())
+                        continue
+                    part, target_name, target_path = self._resolve_partial_struct_def(full_name)
+                    if part is not None and target_name and target_path:
+                        yield StructReference(struct_name, path, name, target_name, tuple(target_path.split('.')))
+
+    @staticmethod
+    def _find_circular_reference(references: list[StructReference]) -> StructReference | None:
+        """
+        Return a reference whose expansion inserts the reference itself again in a child item
+
+        Structs that include each other on top level only are not reported: a ``struct`` attribute is not merged
+        into an existing one, so their expansion ends.
+
+        :param references: the references of all struct definitions
+        :return: the reference in the child item, None if every expansion ends
+        """
+        by_struct: dict[str, list[StructReference]] = {}
+        for reference in dict.fromkeys(references):
+            by_struct.setdefault(reference.struct_name, []).append(reference)
+        inserted = {
+            reference: [other for other in by_struct.get(reference.target_name, ()) if reference.includes(other)]
+            for reference in dict.fromkeys(references)
+        }
+        for reference, others in inserted.items():
+            for nested in others:
+                if not reference.includes_in_child(nested):
+                    continue
+                reachable = {nested}
+                pending = [nested]
+                while pending:
+                    new = set(inserted[pending.pop()]) - reachable
+                    reachable |= new
+                    pending.extend(new)
+                if reference in reachable:
+                    return nested
+        return None
+
+    def _drop_circular_references(self) -> None:
+        """
+        Remove the references by which a struct contains itself from the struct definitions and log them
+        """
+        while True:
+            references = [
+                reference
+                for struct_name, struct in self._struct_definitions.items()
+                if struct_name not in self._finalized_structs
+                for reference in self._struct_references(struct_name, struct)
+            ]
+            circular = self._find_circular_reference(references)
+            if circular is None:
+                return
+
+            self.logger.error(
+                f"struct '{circular.struct_name}': the reference to struct '{circular.substruct_name}' in item "
+                f"'{'.'.join(circular.path)}' is ignored, because the struct contains itself by it"
+            )
+            node = self._struct_definitions[circular.struct_name]
+            for key in circular.path:
+                node = node[key]
+            names = node['struct']
+            remaining = [name for name in names if name != circular.substruct_name] if isinstance(names, list) else []
+            if remaining:
+                node['struct'] = remaining
+            else:
+                del node['struct']
+
     def traverse_struct(self, struct_name):
         """
         Traverses through a struct to find struct-attributes and replace them with the references struct(s)
@@ -305,14 +426,8 @@ class Structs:
             self.logger.warning(f'traverse_struct: struct {struct_name} not found')
             return
 
-        prefixes = struct_name.split('.')
-        if prefixes[0] == 'my':
-            key_prefix = prefixes[0] + '.' + prefixes[1]
-        else:
-            # set plugin-name as key_prefix
-            key_prefix = prefixes[0]
-
-        self.logger.dbghigh(f'traverse_struct: struct={struct_name}, prefixes={prefixes}, key_prefix={key_prefix}')
+        key_prefix = self._key_prefix(struct_name)
+        self.logger.dbghigh(f'traverse_struct: struct={struct_name}, key_prefix={key_prefix}')
         new_struct = self.process_struct_node(struct, struct_name, key_prefix=key_prefix)
         if new_struct is not None:
             self.logger.dbghigh(f"traverse_struct: struct '{struct_name}' was updated")

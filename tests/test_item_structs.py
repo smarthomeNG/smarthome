@@ -27,6 +27,9 @@ import collections
 import logging
 import os
 import sys
+import tempfile
+import textwrap
+import types
 import unittest
 from unittest.mock import MagicMock
 
@@ -373,6 +376,160 @@ class TestTraverseStruct(_StructsTestBase):
         self.assertIsNotNone(result)
         self.assertIn('extra', result['child'])
         self.assertNotIn('struct', result['child'])
+
+
+# ===========================================================================
+# load_struct_definitions with structs that contain themselves
+# ===========================================================================
+
+
+class TestStructContainingItself(unittest.TestCase):
+    """The reference closing the circle is dropped and logged, everything else is expanded."""
+
+    def setUp(self):
+        _reset_structs_class()
+        self.addCleanup(_reset_structs_class)
+        tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tempdir.cleanup)
+        self.dir = tempdir.name
+
+    def load(self, text):
+        """Load *text* as structs/t.yaml and return the expanded definitions without prefix and internal keys."""
+        with open(os.path.join(self.dir, 't.yaml'), 'w') as f:
+            f.write(textwrap.dedent(text))
+        structs = Structs(types.SimpleNamespace(get_config_dir=lambda config: self.dir))
+        structs.load_struct_definitions()
+        return {
+            name.removeprefix('my.t.'): _without_internal_keys(definition)
+            for name, definition in structs.return_struct_definitions().items()
+        }
+
+    def load_circular(self, text):
+        with self.assertLogs('lib.item.structs', logging.ERROR) as logs:
+            result = self.load(text)
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn('contains itself', logs.output[0])
+        return result
+
+    def test_in_child_item(self):
+        result = self.load_circular("""
+            a:
+                type: num
+                child:
+                    remark: x
+                    struct: my.t.a
+            other:
+                struct: my.t.a
+            """)
+        a = {'type': 'num', 'child': {'remark': 'x'}}
+        self.assertEqual(result, {'a': a, 'other': a})
+
+    def test_relative_reference(self):
+        result = self.load_circular("""
+            a:
+                child:
+                    struct: .a
+            """)
+        self.assertEqual(result, {'a': {'child': {}}})
+
+    def test_list_keeps_the_other_structs(self):
+        result = self.load_circular("""
+            a:
+                child:
+                    struct:
+                      - my.t.b
+                      - my.t.a
+            b:
+                type: num
+            """)
+        self.assertEqual(result['a'], {'child': {'type': 'num'}})
+
+    def test_via_second_struct(self):
+        result = self.load_circular("""
+            a:
+                x:
+                    struct: my.t.b
+            b:
+                type: num
+                y:
+                    struct: my.t.a
+            """)
+        self.assertEqual(result['b']['type'], 'num')
+        self.assertIn('x', result['a'])
+
+    def test_via_struct_included_on_top_level(self):
+        result = self.load_circular("""
+            a:
+                type: num
+                struct: my.t.b
+            b:
+                y:
+                    struct: my.t.a
+            """)
+        self.assertEqual(result, {'a': {'type': 'num', 'y': {}}, 'b': {'y': {}}})
+
+    def test_via_part_of_a_struct(self):
+        result = self.load_circular("""
+            a:
+                part:
+                    x:
+                        struct: my.t.a.part
+                other:
+                    type: num
+            """)
+        self.assertEqual(result, {'a': {'part': {'x': {}}, 'other': {'type': 'num'}}})
+
+    def test_via_part_that_another_struct_provides(self):
+        result = self.load_circular("""
+            a:
+                child:
+                    struct: my.t.b
+            b:
+                x:
+                    z:
+                        struct: my.t.c
+            c:
+                y:
+                    struct: my.t.a.child.x
+            """)
+        self.assertEqual(set(result), {'a', 'b', 'c'})
+
+    def test_references_without_circle_are_expanded(self):
+        with self.assertNoLogs('lib.item.structs', logging.ERROR):
+            result = self.load("""
+                a:
+                    one:
+                        struct: my.t.b
+                    two:
+                        struct: my.t.b
+                    three:
+                        struct: my.t.a.one
+                b:
+                    type: num
+                """)
+        self.assertEqual(result['a']['one'], {'type': 'num'})
+        self.assertEqual(result['a']['two'], {'type': 'num'})
+        self.assertEqual(result['a']['three'], {'type': 'num'})
+
+    def test_two_structs_merging_each_other_on_top_level(self):
+        with self.assertNoLogs('lib.item.structs', logging.ERROR):
+            result = self.load("""
+                a:
+                    x: 1
+                    struct: my.t.b
+                b:
+                    y: 1
+                    struct: my.t.a
+                """)
+        self.assertEqual(set(result['a']), {'x', 'y'})
+        self.assertEqual(set(result['b']), {'x', 'y'})
+
+
+def _without_internal_keys(definition):
+    """Return *definition* as plain dicts, without the keys added while loading."""
+    if not isinstance(definition, dict):
+        return definition
+    return {key: _without_internal_keys(value) for key, value in definition.items() if not key.startswith('__')}
 
 
 if __name__ == '__main__':

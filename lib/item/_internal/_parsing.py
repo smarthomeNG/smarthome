@@ -421,6 +421,72 @@ def parse_attribute_ref(attr_ref: str, current_attr: str):
     return len(fromitem) - 1, fromattr
 
 
+class PlaceholderChain:
+    """
+    The references whose values are being expanded while ``{<levels>:<attr>}`` placeholders of a text are replaced
+    from left to right. A placeholder inside the value of one of them that names it again is a cycle.
+
+    A position is given as the number of characters following it, which stays valid while the text before it changes.
+    """
+
+    def __init__(self, item, attr: str) -> None:
+        """
+        :param item: ``Item`` instance the text belongs to
+        :param attr: name of the attribute holding the text
+        """
+        self._item = item
+        self._attr = attr
+        self._open: list[tuple[tuple[int, str], int]] = [((0, attr), 0)]
+
+    def enter(self, ref: tuple[int, str], chars_after: int) -> bool:
+        """
+        Register that a placeholder is about to be replaced by its value.
+
+        :param ref: the reference as returned by :func:`parse_attribute_ref`
+        :param chars_after: number of characters following the placeholder
+        :return: ``False`` if the placeholder is part of its own value; this is logged
+        """
+        self._open = [entry for entry in self._open if entry[1] <= chars_after]
+        if any(open_ref == ref for open_ref, _ in self._open):
+            logger.error(
+                f"Item {self._item._path}, attribute {self._attr}: reference '{'.' * (ref[0] + 1)}:{ref[1]}' "
+                'refers to itself, using an empty text instead'
+            )
+            return False
+        self._open.append((ref, chars_after))
+        return True
+
+
+def expand_placeholders(item, attr: str, text: str) -> str:
+    """
+    Replace the ``{<levels>:<attr>}`` placeholders of a plugin-specific attribute by the referenced values.
+
+    Placeholders in a referenced value are replaced too. One that leads back to itself becomes an empty text.
+
+    :param item: ``Item`` instance the attribute belongs to
+    :param attr: attribute name, including the trailing underscore
+    :param text: attribute value
+    :return: the value without placeholders
+    """
+    chain = PlaceholderChain(item, attr)
+    while '{' in text:
+        head, _, rest = text.partition('{')
+        varname, closed, _ = rest.partition('{')[0].partition('}')
+        if not closed:
+            logger.warning(f"Item {item._path}, attribute {attr}: Invalid var definition - '}}' is missing")
+            break
+        tail = rest[len(varname) + 1 :]
+        ref = parse_attribute_ref(varname, attr)
+        if ref is None:
+            value = varname
+        elif chain.enter(ref, len(tail)):
+            value = find_referenced_value(item, *ref)
+        else:
+            value = ''
+        text = f'{head}{value}{tail}'
+    return text
+
+
 def find_base_text(item, attr: str, level: int):
     """
     Return the configured value of base text attribute *attr* on the ancestor *level* steps above *item*.
@@ -492,6 +558,7 @@ def apply_base_text(item, config: dict) -> None:
         return find_referenced_value(item, level, fromattr, default=None)
 
     def expand(attr, text):
+        chain = PlaceholderChain(item, attr + '_')
         while '{' in text:
             head, _, rest = text.partition('{')
             varname, closed, tail = rest.partition('}')
@@ -499,7 +566,10 @@ def apply_base_text(item, config: dict) -> None:
                 logger.warning(f"Item {item._path}, attribute {attr}_: Invalid var definition - '}}' is missing")
                 break
             ref = parse_attribute_ref(varname, attr)
-            value = varname if ref is None else lookup(ref)
+            if ref is None:
+                value = varname
+            else:
+                value = lookup(ref) if chain.enter(ref, len(tail)) else None
             text = head + ('' if value is None else str(value)) + tail
         return text
 

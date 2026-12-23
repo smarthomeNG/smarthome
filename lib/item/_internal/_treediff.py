@@ -111,7 +111,7 @@ class ItemTreeDiff:
 
 @dataclass(frozen=True)
 class ItemCreateError:
-    """An item that could not be constructed during a sync."""
+    """An item that could not be constructed or initialized."""
 
     path: str
     message: str
