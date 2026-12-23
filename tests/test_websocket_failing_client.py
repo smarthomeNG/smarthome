@@ -135,6 +135,64 @@ class TestSeriesTaskWithFailingClients(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('first', protocol.sv_update_series)
 
 
+class _StalledWebsocket(_Websocket):
+    """Connection that takes no message until `resume` is set"""
+
+    def __init__(self):
+        super().__init__()
+        self.resume = asyncio.Event()
+        self.close_code = None
+
+    async def send(self, message):
+        await self.resume.wait()
+        await super().send(message)
+
+    async def close(self, code, reason):
+        self.close_code = code
+
+
+class TestStalledClient(unittest.IsolatedAsyncioTestCase):
+    """A client that stays connected but takes no messages"""
+
+    async def asyncSetUp(self):
+        self.stalled, self.other = _StalledWebsocket(), _Websocket()
+        self.protocol = _make_protocol({'stalled': self.stalled, 'other': self.other}, {'a': _Item()})
+        self.protocol.sv_monitor_items = {'stalled': ['a'], 'other': ['a']}
+
+    async def _update(self, *values):
+        for value in values:
+            await asyncio.wait_for(self.protocol.update_item('a', value, 'source'), 5)
+
+    @staticmethod
+    def _values(websocket):
+        return [message['items'][0][1] for message in websocket.sent]
+
+    async def test_other_clients_get_all_updates(self):
+        await self._update(1, 2, 3)
+
+        self.assertEqual([1, 2, 3], self._values(self.other))
+        self.assertEqual([], self._values(self.stalled))
+
+    async def test_waiting_updates_arrive_in_order(self):
+        await self._update(1, 2, 3)
+
+        self.stalled.resume.set()
+        while self.protocol.sv_clients['stalled']['pending_sends']:
+            await asyncio.sleep(0)
+
+        self.assertEqual([1, 2, 3], self._values(self.stalled))
+
+    async def test_client_with_too_many_waiting_messages_is_disconnected(self):
+        self.protocol.MAX_PENDING_SENDS = 2
+        with self.assertLogs('test.wsclient', level='WARNING') as logs:
+            await self._update(1, 2, 3, 4, 5)
+
+        self.assertEqual(1013, self.stalled.close_code)
+        self.assertEqual(1, len(logs.records))
+        self.assertEqual([1, 2, 3, 4, 5], self._values(self.other))
+        self.stalled.resume.set()
+
+
 class TestSyncExample(unittest.IsolatedAsyncioTestCase):
     async def test_state_reaches_all_users_although_one_fails(self):
         def fail():

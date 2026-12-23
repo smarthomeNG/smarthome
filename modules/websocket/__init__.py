@@ -42,7 +42,7 @@ from lib.utils import Utils
 
 
 class Websocket(Module):
-    version = '2.0.1'
+    version = '2.0.2'
     longname = 'Websocket module for SmartHomeNG'
     port = 0
 

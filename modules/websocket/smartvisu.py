@@ -114,6 +114,9 @@ class Protocol:
 
     janus_queue = None  # var that holds the queue betweed threaded and async
 
+    SEND_WAIT: float = 0.1  # seconds to wait for a client to take a message before serving the next client
+    MAX_PENDING_SENDS: int = 1000  # messages waiting for a stalled client before its connection is closed
+
     async def get_shng_class_instances(self):
         """
         Ensure that the instance vars for items and logics are initialized
@@ -422,6 +425,65 @@ class Protocol:
         """
         return self.sv_clients.get(client_addr, {}).get('websocket')
 
+    async def _send(self, client_addr: str, message: str) -> None:
+        """
+        Send a message to a client without letting a stalled client delay the others
+
+        Messages of one client are sent in the order of the calls. If the client does not take the message within
+        SEND_WAIT, it is sent in the background, as are all further ones until the client has caught up.
+        A client with MAX_PENDING_SENDS waiting messages is disconnected; it gets the current values on reconnecting.
+
+        :param client_addr: address of a connected client (visu)
+        :param message: message to send
+        :raises Exception: error of the connection, if sending fails within SEND_WAIT
+        """
+        client = self.sv_clients[client_addr]
+        pending = client.setdefault('pending_sends', set())
+        if client.get('closing'):
+            return
+        if len(pending) >= self.MAX_PENDING_SENDS:
+            client['closing'] = True
+            self.logger.warning(
+                f'Client {self.build_log_info(client_addr)} does not take messages, closing the connection'
+            )
+            self._start_send(client_addr, pending, client['websocket'].close(1013, 'too many waiting messages'))
+            return
+
+        stalled = bool(pending)
+        lock = client.setdefault('send_lock', asyncio.Lock())
+        task = self._start_send(client_addr, pending, self._send_in_order(lock, client['websocket'], message))
+        if stalled:
+            return
+        await asyncio.wait({task}, timeout=self.SEND_WAIT)
+        if task.done():
+            task.result()
+
+    @staticmethod
+    async def _send_in_order(lock: asyncio.Lock, websocket, message: str) -> None:
+        """Send a message after those already waiting for the lock"""
+        async with lock:
+            await websocket.send(message)
+
+    def _start_send(self, client_addr: str, pending: set, coroutine) -> asyncio.Task:
+        """
+        Run a coroutine using the connection of a client as task; an error is logged at debug level
+
+        :param client_addr: address of the client (visu)
+        :param pending: set that holds the task until it is done
+        :param coroutine: coroutine to run
+        :return: the task
+        """
+
+        def done(task):
+            pending.discard(task)
+            if not task.cancelled() and task.exception():
+                self.logger.debug(f'Sending to client {self.build_log_info(client_addr)} failed: {task.exception()}')
+
+        task = asyncio.create_task(coroutine)
+        pending.add(task)
+        task.add_done_callback(done)
+        return task
+
     def sv_cancel_all_abos(self, client_addr):
         """
         Remove all abos for a smartVISU client session
@@ -695,11 +757,10 @@ class Protocol:
         self.logger.dbgmed(f'update_all_series: Updating client {self.build_log_info(client_addr)}')
         replys = await self.loop.run_in_executor(None, self.update_series, client_addr)
         for reply in replys:
-            websocket = self._websocket_of(client_addr)
-            if websocket is None:
+            if self._websocket_of(client_addr) is None:
                 return False
             try:
-                await websocket.send(json.dumps(reply, default=self.json_serial))
+                await self._send(client_addr, json.dumps(reply, default=self.json_serial))
                 self.logger.debug(f'>SerUp {reply}: {self.build_log_info(client_addr)}')
             except Exception as e:
                 self.logger.info(f"update_all_series: Exception in 'await websocket.send(reply)': {e}")
@@ -901,12 +962,11 @@ class Protocol:
                     # send command to visu (e.g. url command)
                     command = queue_entry[1]
                     client_addr = queue_entry[2]
-                    websocket = self._websocket_of(client_addr)
-                    if websocket is None:
+                    if self._websocket_of(client_addr) is None:
                         self.logger.debug(f"Command '{command}' not sent, client {client_addr} is not connected")
                         continue
                     try:
-                        await websocket.send(command)
+                        await self._send(client_addr, command)
                         self.logger.info(f"Sending command: '{command}'   -   to {client_addr}")
                     # except (asyncio.IncompleteReadError, asyncio.connection_closed) as e:
                     except Exception as e:
@@ -965,7 +1025,7 @@ class Protocol:
                     self.logger.dbgmed(
                         f"visu >MONIT: '{msg}'   -   to {self.build_log_info(self.client_address(websocket))}"
                     )
-                    await websocket.send(msg)
+                    await self._send(client_addr, msg)
                 except Exception as e:
                     if str(e).startswith(('code = 1001', 'code = 1005', 'code = 1006')):
                         self.logger.info(
@@ -986,14 +1046,11 @@ class Protocol:
         logs_list = list(self.sv_monitor_logs.keys())
         for client_addr in logs_list:
             if (client_addr in self.sv_clients) and client_addr not in remove:
-                websocket = self.sv_clients[client_addr]['websocket']
-
                 if log_entry['name'] in self.sv_monitor_logs.get(client_addr, []):
                     log_entry['cmd'] = 'log'
                     msg = json.dumps(log_entry, default=self.json_serial)
                     try:
-                        # self.logger.notice(">LogUp {}: {}".format(self.client_address(websocket), msg))
-                        await websocket.send(msg)
+                        await self._send(client_addr, msg)
                     except Exception as e:
                         if not str(e).startswith(('code = 1005', 'code = 1006')):
                             self.logger.exception(f"update_log - Error in 'await websocket.send(data)': {e}")

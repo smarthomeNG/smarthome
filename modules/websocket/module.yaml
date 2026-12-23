@@ -2,7 +2,7 @@
 module:
     # Global plugin attributes
     classname: Websocket
-    version: 2.0.1
+    version: 2.0.2
     sh_minversion: 1.9.1.2
 #   sh_maxversion:                  # maximum shNG version to use this module (leave empty if latest)
 #    py_minversion:                 # minimum Python version to use for this module
