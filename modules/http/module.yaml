@@ -2,7 +2,7 @@
 module:
     # Global module attributes
     classname: Http
-    version: 1.8.1
+    version: 1.9.0
     sh_minversion: 2.0.0
 #   sh_maxversion:              # maximum shNG version to use this plugin (leave empty if latest)
     description:

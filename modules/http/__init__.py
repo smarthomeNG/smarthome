@@ -27,8 +27,10 @@ import os
 import time
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 
 import cherrypy
+from cherrypy.lib.auth_basic import basic_auth
 from jinja2 import Environment, FileSystemLoader
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -66,13 +68,37 @@ class CherryPyFilter(logging.Filter):
         return True
 
 
+def login(
+    realm: str, checkpassword: Callable[[str, str, str], bool], session_user: Callable[[], str | None] | None = None
+) -> None:
+    """
+    CherryPy tool: let a request pass that belongs to a session or has valid basic auth credentials
+
+    :param realm: basic auth realm
+    :param checkpassword: called with realm, user and password; returns True if they are valid
+    :param session_user: returns the user of the request's session, None if there is none
+    :raises cherrypy.HTTPError: 401 if the request has neither
+    """
+    user = session_user() if session_user else None
+    if user:
+        cherrypy.serving.request.login = user
+        return
+    basic_auth(realm, checkpassword)
+
+
+cherrypy.tools.shng_login = cherrypy.Tool('before_handler', login, priority=1)
+
+
 class Http(Module):
-    version = '1.8.1'
+    version = '1.9.0'
     _shortname = ''
     _longname = 'CherryPy http module for SmartHomeNG'
 
     _applications = OrderedDict()
     _services = OrderedDict()
+    _session_check: Callable[[], str | None] | None = None  # see set_session_check()
+    _webif_mounts: set[str] = set()  # mount points of the web interfaces that use the global login
+    _service_mounts: set[str] = set()  # mount points of the services that use the global service login
 
     _port = None
     _servicesport = None
@@ -345,25 +371,23 @@ class Http(Module):
         #            self.logger.error("PLEASE: Ignore the following cherrypy.error: 'ENGINE Error in HTTPServer.tick' with the exception ending in 'OSError: [Errno 0] Error' (until the CherryPy / Python ssl / openssl v1.1.0 incompatibility is fixed)")
         cherrypy.engine.start()
 
-        # Register the plugins-list app and the services-list app
+        self._mount_lists()
+
+    def _mount_lists(self) -> None:
+        """
+        Mount the list of web interfaces at '/plugins' and the list of services at '/services', if configured
+
+        The lists ask for the login of the web interfaces and of the services. They must not be attributes of the
+        root application, which would serve them without login.
+        """
         self.logger.info("mount '/plugins' - webif_dir = '{}'".format(self.webif_dir))
         config = {
-            '/': {
-                'tools.auth_basic.on': self._basic_auth,
-                'tools.auth_basic.realm': self._realm,
-                'tools.auth_basic.checkpassword': self.validate_password,
-                'tools.staticdir.root': self.webif_dir,
-            },
+            '/': {'tools.staticdir.root': self.webif_dir},
             '/static': {'tools.staticdir.on': True, 'tools.staticdir.dir': 'static'},
             '/gstatic': {'tools.staticdir.on': True, 'tools.staticdir.dir': 'gstatic'},
         }
         config_services = {
-            '/': {
-                'tools.auth_basic.on': self._service_basic_auth,
-                'tools.auth_basic.realm': self._service_realm,
-                'tools.auth_basic.checkpassword': self.validate_service_password,
-                'tools.staticdir.root': self.webif_dir,
-            },
+            '/': {'tools.staticdir.root': self.webif_dir},
             '/static': {'tools.staticdir.on': True, 'tools.staticdir.dir': 'static'},
         }
         self.logger.info("Module http: config dict: '{}'".format(config))
@@ -371,17 +395,13 @@ class Http(Module):
 
         if self._showpluginlist:
             # Register the plugin-list as a cherrypy app
-            self.root.plugins = _PluginsApp(self)
-            self.register_webif(self.root.plugins, 'plugins', config)
+            self.register_webif(_PluginsApp(self), 'plugins', config, useprefix=False)
         #                               pluginclass='', instance='', description='', webifname='')
 
         if self._showservicelist:
             # Register the service-list as a cherrypy app
-            self.root.services = _ServicesApp(self)
-            self.register_service(self.root.services, 'services', config_services)
+            self.register_service(_ServicesApp(self), 'services', config_services)
         #                                  pluginclass='', instance='', description='', servicename='')
-
-        return
 
     def init_template_environment(self):
         """
@@ -544,8 +564,7 @@ class Http(Module):
         """
         Replace the login of the web interfaces in the running module; the configuration file is not changed.
 
-        Web interfaces mounted without basic auth, because no password was set at startup, stay unprotected
-        until a restart.
+        Basic auth of the mounted web interfaces that use the global login is switched on or off accordingly.
 
         :param user: user name
         :param hashed_password: password hash, empty if no login is needed
@@ -554,6 +573,51 @@ class Http(Module):
         self._hashed_password = hashed_password
         self._user_dict = {}
         self.get_user_dict()
+        self._basic_auth = self._is_set(hashed_password)
+        self._switch_basic_auth(self._webif_mounts, self._basic_auth)
+
+    def set_service_login(self, user: str, hashed_password: str) -> None:
+        """
+        Replace the login of the services in the running module; the configuration file is not changed.
+
+        Basic auth of the mounted services that use the global login is switched on or off accordingly.
+
+        :param user: user name
+        :param hashed_password: password hash, empty if no login is needed
+        """
+        self._service_user = user
+        self._service_hashed_password = hashed_password
+        self._serviceuser_dict = {user: {'password_hash': hashed_password, 'groups': ['user']}}
+        self._service_basic_auth = self._is_set(hashed_password)
+        self._switch_basic_auth(self._service_mounts, self._service_basic_auth)
+
+    def set_session_check(self, check: Callable[[], str | None]) -> None:
+        """
+        Let another module log users in to the web interfaces that use the global login
+
+        Requests without a session are asked for user and password as usual. Services do not accept sessions.
+
+        :param check: called while a request is handled; returns the name of the logged in user, None if the
+                      request does not belong to a session
+        """
+        self._session_check = check
+
+    def _session_user(self) -> str | None:
+        """Return the user whose session the current request belongs to, None if there is none"""
+        return self._session_check() if self._session_check else None
+
+    @staticmethod
+    def _switch_basic_auth(mounts: set[str], enabled: bool) -> None:
+        """
+        Switch basic auth of mounted applications on or off
+
+        :param mounts: mount points of the applications; those not mounted anymore are skipped
+        :param enabled: True to ask for a login
+        """
+        for mount in list(mounts):
+            app = cherrypy.tree.apps.get(mount)
+            if app is not None:
+                app.config['/']['tools.shng_login.on'] = enabled
 
     def validate_password(self, realm, username, password):
         """
@@ -864,9 +928,14 @@ class Http(Module):
             description = 'Webinterface {} of plugin {}'.format(webifname, pluginname)
 
         if use_global_basic_auth:
-            conf['/']['tools.auth_basic.on'] = self._basic_auth
-            conf['/']['tools.auth_basic.realm'] = self._realm
-            conf['/']['tools.auth_basic.checkpassword'] = self.validate_password
+            conf['/']['tools.auth_basic.on'] = False
+            conf['/']['tools.shng_login.on'] = self._basic_auth
+            conf['/']['tools.shng_login.realm'] = self._realm
+            conf['/']['tools.shng_login.checkpassword'] = self.validate_password
+            conf['/']['tools.shng_login.session_user'] = self._session_user
+            self._webif_mounts.add(mount)
+        else:
+            self._webif_mounts.discard(mount)
 
         conf['/gstatic'] = {}
         conf['/gstatic']['tools.staticdir.on'] = True
@@ -958,9 +1027,13 @@ class Http(Module):
             description = 'Service {} of plugin {}'.format(servicename, pluginname)
 
         if use_global_basic_auth:
-            conf['/']['tools.auth_basic.on'] = self._service_basic_auth
-            conf['/']['tools.auth_basic.realm'] = self._service_realm
-            conf['/']['tools.auth_basic.checkpassword'] = self.validate_service_password
+            conf['/']['tools.auth_basic.on'] = False
+            conf['/']['tools.shng_login.on'] = self._service_basic_auth
+            conf['/']['tools.shng_login.realm'] = self._service_realm
+            conf['/']['tools.shng_login.checkpassword'] = self.validate_service_password
+            self._service_mounts.add(mount)
+        else:
+            self._service_mounts.discard(mount)
 
         plugin_fullname = pluginname
         if instance != '':

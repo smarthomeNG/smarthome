@@ -18,6 +18,7 @@ Lease: a stream requested with a lease ends unless PATCHes renew it, a stream
     without one stays; a write blocked by a client that stopped reading ends
     with the server's socket timeout.
 Item subscriptions: the current value is sent on subscribing.
+Password change: a replaced JWT secret ends open streams and voids unused tokens.
 """
 
 import http.client
@@ -377,6 +378,34 @@ class TestDelete(_ServerBase):
 
         self.assertEqual(status, 401)
         self.assertEqual(len(self.controller._streams), 1)
+
+
+class TestPasswordChange(_ServerBase):
+    """A changed password replaces the JWT signing secret."""
+
+    def _change_password(self):
+        self.controller.jwt_secret = 'another-secret-another-secret-another'
+
+    def test_open_stream_ends(self):
+        item = _item(self.sh, 'a')
+        stream = self.open_stream()
+        self.request('PATCH', f'/stream/{stream.connection_id}', body=json.dumps({'addItems': ['a']}))
+        stream.read_event()
+
+        self._change_password()
+
+        stream.read_until_end()
+        self.wait_for(lambda: not self.controller._streams, 'stream not released')
+        self.assertEqual(item.get_method_triggers(), [])
+
+    def test_unused_token_is_refused(self):
+        _, token = self.token()
+
+        self._change_password()
+
+        stream = _Stream(self.port, token)
+        self.addCleanup(stream.close)
+        self.assertEqual(stream.status, 401)
 
 
 if __name__ == '__main__':

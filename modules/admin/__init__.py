@@ -60,11 +60,13 @@ from .api_plugins import *
 from .api_plugin import *
 # from .api_plginst import *
 
+from .webif_session import WebifSession
+
 suburl = 'admin'
 
 
 class Admin(Module):
-    version = '2.1.3'
+    version = '2.2.0'
     longname = 'Admin module for SmartHomeNG'
     _port = 0
 
@@ -106,6 +108,9 @@ class Admin(Module):
             return
 
         self._showtraceback = self.mod_http._showtraceback
+
+        self.webif_session = WebifSession(self)
+        self.mod_http.set_session_check(self.webif_session.user)
 
         try:
             self.login_expiration = self._parameters['login_expiration']

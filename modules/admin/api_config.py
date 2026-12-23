@@ -39,7 +39,7 @@ PASSWORD_PARAMS = (('password', 'hashed_password'), ('service_password', 'servic
 
 
 class Login(NamedTuple):
-    """Login of the web interfaces; an empty ``hashed_password`` means that no login is needed."""
+    """Login of the web interfaces or of the services; an empty ``hashed_password`` means that no login is needed."""
 
     user: str
     hashed_password: str
@@ -102,19 +102,41 @@ class ConfigController(RESTResource):
 
     def _changed_login(self, http_data: dict) -> Login | None:
         """
-        Compare the login in the http section data from the admin frontend with the one of the running http module.
+        Return the new login of the web interfaces
 
         :param http_data: parameters of the http module, plaintext passwords already hashed
         :return: the new login, None if http_data does not change it
         """
         [(user, account)] = self.module.mod_http.get_user_dict().items()
-        current = Login(user, account['password_hash'] or '')
+        return self._updated_login(Login(user, account['password_hash'] or ''), http_data, 'user', 'hashed_password')
+
+    def _changed_service_login(self, http_data: dict) -> Login | None:
+        """
+        Return the new login of the services
+
+        :param http_data: parameters of the http module, plaintext passwords already hashed
+        :return: the new login, None if http_data does not change it
+        """
+        mod_http = self.module.mod_http
+        current = Login(mod_http.get_service_user(), mod_http.get_service_password() or '')
+        return self._updated_login(current, http_data, 'service_user', 'service_hashed_password')
+
+    def _updated_login(self, current: Login, http_data: dict, user_key: str, hash_key: str) -> Login | None:
+        """
+        Compare a login in the http section data from the admin frontend with the one of the running http module.
+
+        :param current: login of the running http module
+        :param http_data: parameters of the http module, plaintext passwords already hashed
+        :param user_key: name of the parameter with the user name
+        :param hash_key: name of the parameter with the password hash
+        :return: the new login, None if http_data does not change it
+        """
         new = current
-        if 'user' in http_data:
+        if user_key in http_data:
             parameters = (self.http_conf or {})['parameters']
-            new = new._replace(user=http_data['user'] or parameters['user']['default'])
-        if 'hashed_password' in http_data:
-            new = new._replace(hashed_password=http_data['hashed_password'] or '')
+            new = new._replace(user=http_data[user_key] or parameters[user_key]['default'])
+        if hash_key in http_data:
+            new = new._replace(hashed_password=http_data[hash_key] or '')
         return None if new == current else new
 
     def apply_live_params(self, saved_conf):
@@ -343,7 +365,9 @@ class ConfigController(RESTResource):
             # update holidays and remove keys from self.core_confdata
             self.update_holidays(data)
 
-            new_login = self._changed_login(data.get('http', {}).get('data', {}))
+            http_data = data.get('http', {}).get('data', {})
+            new_login = self._changed_login(http_data)
+            new_service_login = self._changed_service_login(http_data)
             new_secret = None
             if new_login and new_login.hashed_password:
                 # stored before the password, so a failure here leaves the old password in place
@@ -385,6 +409,8 @@ class ConfigController(RESTResource):
 
             if new_login:
                 self.module.mod_http.set_login(new_login.user, new_login.hashed_password)
+            if new_service_login:
+                self.module.mod_http.set_service_login(new_service_login.user, new_service_login.hashed_password)
             if new_secret:
                 self.module.activate_jwt_secret(new_secret)
 

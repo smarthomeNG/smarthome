@@ -5,13 +5,17 @@ Tests for changing the http login in the admin UI (PUT /api/config/core): the ne
 without a restart, tokens issued before are refused, and a failed save leaves the old login usable.
 """
 
+import base64
+import http.client
 import io
 import json
 import logging
 import os
 import stat
 import tempfile
+import threading
 import unittest
+from collections import OrderedDict
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,6 +25,7 @@ from . import common
 common.register_shng_log_levels()
 
 import cherrypy
+from cheroot.wsgi import Server
 
 import lib.shyaml as shyaml
 from lib.utils import Utils
@@ -28,7 +33,8 @@ from modules.admin import Admin
 from modules.admin.api_auth import AuthController
 from modules.admin.api_config import ConfigController
 from modules.admin.rest import RESTResource
-from modules.http import Http
+from modules.admin.webif_session import WebifSession
+from modules.http import Http, ModuleApp
 
 OLD, NEW = 'old-password', 'new-password'
 OLD_HASH, NEW_HASH = Utils.hash_password(OLD), Utils.hash_password(NEW)
@@ -51,12 +57,23 @@ class _Sh:
         return os.path.join(self.tmp, base + '.yaml')
 
 
-def make_http(user='admin', password_hash=''):
+def make_http(user='admin', password_hash='', service_hash=''):
     http = Http.__new__(Http)
     http.logger = logging.getLogger('modules.http.test')
     http._user_dict = {}
     http._user = user
     http._hashed_password = password_hash
+    http._realm = 'webif'
+    http._basic_auth = http._is_set(password_hash)
+    http._service_user = 'serviceuser'
+    http._service_hashed_password = service_hash
+    http._service_realm = 'service'
+    http._service_basic_auth = http._is_set(service_hash)
+    http._gstatic_dir = ''
+    http._applications = OrderedDict()
+    http._services = OrderedDict()
+    http._webif_mounts = set()
+    http._service_mounts = set()
     http.get_user_dict()
     return http
 
@@ -94,6 +111,7 @@ class PasswordChangeTestCase(unittest.TestCase):
         admin.login_expiration = 8
         admin.login_autorenew = True
         admin.rest_dispatch_force_exception = False
+        admin.webif_session = WebifSession(admin)
         admin.jwt_secret = admin._load_or_create_jwt_secret()
         RESTResource.jwt_secret = admin.jwt_secret
         return admin
@@ -213,6 +231,117 @@ class TestPasswordChange(PasswordChangeTestCase):
         self.save({'hashed_password': None})
 
         self.assertTrue(self.is_accepted(self.login('', '')))
+
+
+class _Page:
+    @cherrypy.expose
+    def index(self):
+        return 'page'
+
+
+class ServedPagesTestCase(PasswordChangeTestCase):
+    """The mounted applications are requested over a real server."""
+
+    def serve(self, *mounts):
+        """Start a server for the applications mounted at `mounts`, which are unmounted after the test."""
+        self.server = Server(('127.0.0.1', 0), cherrypy.tree, numthreads=2)
+        self.server.prepare()
+        threading.Thread(target=self.server.serve, daemon=True).start()
+        self.addCleanup(self.server.stop)
+        for mount in mounts:
+            self.addCleanup(cherrypy.tree.apps.pop, mount)
+
+    def status(self, mount, user=None, password=None):
+        headers = {}
+        if user:
+            headers['Authorization'] = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.bind_addr[1], timeout=5)
+        try:
+            connection.request('GET', mount + '/', headers=headers)
+            return connection.getresponse().status
+        finally:
+            connection.close()
+
+
+class TestMountedPages(ServedPagesTestCase):
+    """Web interfaces and services mounted before the change ask for the new login."""
+
+    WEBIF, SERVICE, OWN_AUTH = '/plugin/passwordtest', '/passwordtest_service', '/plugin/passwordtest_own'
+
+    def setUp(self):
+        super().setUp()
+        self.http.register_webif(_Page(), 'passwordtest', {'/': {}})
+        self.http.register_webif(_Page(), 'passwordtest_own', {'/': {}}, use_global_basic_auth=False)
+        self.http.register_service(_Page(), 'passwordtest_service', {'/': {}})
+        self.serve(self.WEBIF, self.SERVICE, self.OWN_AUTH)
+
+    def test_first_password_protects_the_web_interfaces(self):
+        self.assertEqual(200, self.status(self.WEBIF))
+
+        self.save({'hashed_password': NEW_HASH})
+
+        self.assertEqual(401, self.status(self.WEBIF))
+        self.assertEqual(200, self.status(self.WEBIF, 'admin', NEW))
+        self.assertEqual(200, self.status(self.SERVICE))
+        self.assertEqual(200, self.status(self.OWN_AUTH))
+
+    def test_removed_password_opens_the_web_interfaces(self):
+        self.save({'hashed_password': NEW_HASH})
+        self.save({'hashed_password': None})
+
+        self.assertEqual(200, self.status(self.WEBIF))
+
+    def test_service_login_is_effective_without_restart(self):
+        self.save({'service_hashed_password': OLD_HASH})
+        self.assertEqual(401, self.status(self.SERVICE))
+        self.assertEqual(200, self.status(self.SERVICE, 'serviceuser', OLD))
+
+        self.save({'service_user': 'other', 'service_hashed_password': NEW_HASH})
+
+        self.assertEqual(401, self.status(self.SERVICE, 'serviceuser', OLD))
+        self.assertEqual(200, self.status(self.SERVICE, 'other', NEW))
+        self.assertEqual(200, self.status(self.WEBIF))
+
+    def test_service_password_keeps_the_tokens_of_the_admin_ui(self):
+        token = self.login('', '')
+
+        self.save({'service_hashed_password': NEW_HASH})
+
+        self.assertTrue(self.is_accepted(token))
+
+    def test_unmounted_web_interface_is_skipped(self):
+        app = cherrypy.tree.apps.pop(self.WEBIF)
+        self.addCleanup(cherrypy.tree.apps.setdefault, self.WEBIF, app)
+
+        self.save({'hashed_password': NEW_HASH})
+
+        self.login('admin', NEW)
+
+
+class TestLists(ServedPagesTestCase):
+    """The lists of web interfaces and services ask for their login."""
+
+    initial_hash = OLD_HASH
+
+    def setUp(self):
+        super().setUp()
+        self.http.set_service_login('serviceuser', NEW_HASH)
+        self.http.webif_dir = os.path.join(common.BASE, 'modules', 'http', 'webif')
+        self.http.gtemplates_dir = os.path.join(self.http.webif_dir, 'gtemplates')
+        self.http.tplenv = self.http.init_template_environment()
+        self.http._showpluginlist = self.http._showservicelist = True
+        self.http.root = ModuleApp(self.http, '')
+        cherrypy.tree.mount(self.http.root, '/', {'/': {}})
+        self.http._mount_lists()
+        self.serve('', '/plugins', '/services')
+
+    def test_lists_are_not_shown_without_login(self):
+        self.assertEqual(401, self.status('/plugins'))
+        self.assertEqual(401, self.status('/services'))
+
+    def test_lists_are_shown_with_their_login(self):
+        self.assertEqual(200, self.status('/plugins', 'admin', OLD))
+        self.assertEqual(200, self.status('/services', 'serviceuser', NEW))
 
 
 class TestFailedSave(PasswordChangeTestCase):

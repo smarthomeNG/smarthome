@@ -49,11 +49,16 @@ def _serving_server():
 
 
 class StreamGrant(NamedTuple):
-    """What a stream token entitles to: a stream for ``client_id`` (``None``: anonymous), with a lease if ``leased``."""
+    """
+    What a stream token entitles to: a stream for ``client_id`` (``None``: anonymous), with a lease if ``leased``.
+
+    ``secret`` is the JWT signing secret that was valid when the token was requested.
+    """
 
     expiry: float
     client_id: str | None = None
     leased: bool = False
+    secret: str | None = None
 
 
 class StreamController(RESTResource):
@@ -80,6 +85,10 @@ class StreamController(RESTResource):
     the stream then ends ``STREAM_LEASE`` seconds after the last PATCH. A client
     without further changes renews it with an empty PATCH. A write that blocks
     because the buffer is full ends with the HTTP server's socket timeout.
+
+    Stream tokens and streams are bound to the JWT signing secret: when a changed
+    password replaces it, unused tokens are refused and open streams end within
+    ``SERIES_POLL_INTERVAL``.
 
     Every open stream blocks one worker of the HTTP server it came in on, so
     each server only accepts streams up to ``MAX_STREAM_POOL_SHARE`` of its
@@ -112,6 +121,7 @@ class StreamController(RESTResource):
         self.set_response_headers()
 
         if id == 'token':
+            secret = self.jwt_secret  # read before the check, so a secret replaced meanwhile invalidates the token
             token_valid, error_text = self.REST_test_jwt_token()
             if not token_valid:
                 raise cherrypy.HTTPError(401, error_text)
@@ -120,13 +130,13 @@ class StreamController(RESTResource):
             with self._lock:
                 self._require_free_slot(_serving_server(), client_id)
             lease = {'lease': STREAM_LEASE} if leased else {}
-            return json.dumps({'token': self._mint_stream_token(client_id, leased), **lease})
+            return json.dumps({'token': self._mint_stream_token(client_id, leased, secret), **lease})
 
         grant = self._consume_stream_token(params.get('token', ''))
         if grant is None:
             raise cherrypy.HTTPError(401, 'Invalid or expired stream token')
 
-        return self._stream_generator(grant.client_id, grant.leased)
+        return self._stream_generator(grant.client_id, grant.leased, grant.secret)
 
     read.expose_resource = True
     read.authentication_needed = False
@@ -283,20 +293,26 @@ class StreamController(RESTResource):
         return entry
 
     # Stream tokens
-    def _mint_stream_token(self, client_id=None, leased=False):
-        """Return a single-use token that opens a stream for *client_id* (``None``: anonymous), *leased* or not."""
+    def _mint_stream_token(self, client_id=None, leased=False, secret=None):
+        """
+        Return a single-use token that opens a stream for *client_id* (``None``: anonymous), *leased* or not.
+
+        It is valid as long as *secret* is the JWT signing secret.
+        """
         token = secrets.token_urlsafe(32)
         now = time.time()
         with self._lock:
             self._stream_tokens = {t: grant for t, grant in self._stream_tokens.items() if grant.expiry >= now}
-            self._stream_tokens[token] = StreamGrant(now + STREAM_TOKEN_TTL, client_id, leased)
+            self._stream_tokens[token] = StreamGrant(now + STREAM_TOKEN_TTL, client_id, leased, secret)
         return token
 
     def _consume_stream_token(self, token):
-        """Invalidate *token*; return its :class:`StreamGrant`, ``None`` if it is unknown or expired."""
+        """Invalidate *token*; return its :class:`StreamGrant`, ``None`` if it is unknown, expired or revoked."""
         with self._lock:
             grant = self._stream_tokens.pop(token, None)
-        return grant if grant is not None and grant.expiry >= time.time() else None
+        if grant is None or grant.expiry < time.time() or grant.secret != self.jwt_secret:
+            return None
+        return grant
 
     # Leases
     @staticmethod
@@ -507,9 +523,16 @@ class StreamController(RESTResource):
             f'{len(entry["series"])} series subscription(s)'
         )
 
-    def _stream_generator(self, client_id=None, leased=False):
+    def _is_over(self, entry, secret):
+        """Return whether the stream *entry*, opened under the JWT signing secret *secret*, has to end."""
+        # without the alive check, only client disconnect ends the stream - cheroot's shutdown join() has no timeout.
+        return not self._sh.alive or entry['stop'].is_set() or self._lease_expired(entry) or secret != self.jwt_secret
+
+    def _stream_generator(self, client_id=None, leased=False, secret=None):
         """
         Register a stream for *client_id*, *leased* or not, and return its SSE body generator.
+
+        The stream ends when *secret* is no longer the JWT signing secret.
 
         Older streams of the same non-``None`` *client_id* are told to stop.
 
@@ -536,12 +559,13 @@ class StreamController(RESTResource):
             try:
                 yield self._format_event('connection', {'connectionId': connection_id})
                 last_write = time.monotonic()
-                # without the alive check, only client disconnect ends the loop - cheroot's shutdown join() has no timeout.
-                while self._sh.alive and not entry['stop'].is_set() and not self._lease_expired(entry):
+                while not self._is_over(entry, secret):
                     try:
                         event = q.get(timeout=SERIES_POLL_INTERVAL)
                     except queue.Empty:
                         event = None
+                    if self._is_over(entry, secret):
+                        break
                     if event is not None:
                         yield self._format_event(event['type'], event)
                         last_write = time.monotonic()

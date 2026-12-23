@@ -80,7 +80,8 @@ class AuthController(RESTResource):
         """
         Check the posted credentials and return a JWT for a valid login.
 
-        Without configured users every request gets an admin token named 'Autologin'.
+        Without configured users every request gets an admin token named 'Autologin'. Otherwise the response also
+        sets the session cookie for the web interfaces of the plugins.
 
         :return: JSON with a 'token' key
         :raises cherrypy.HTTPError: 401 for an unknown user or a wrong password
@@ -121,7 +122,7 @@ class AuthController(RESTResource):
 
     def _issue_token(self, name: str, admin: bool, ttl_hours: float, secret: str) -> str:
         """
-        Return a signed JWT for a login.
+        Return a signed JWT for a login and start the session for the web interfaces, if they need a login.
 
         :param name: display name of the logged in user
         :param admin: True if the user belongs to the admin group
@@ -139,6 +140,8 @@ class AuthController(RESTResource):
             'name': name,
             'admin': admin,
         }
+        if self._users_with_password():
+            self.module.webif_session.start(payload, secret)
         return self._encode_token(payload, secret)
 
     @staticmethod
@@ -154,6 +157,8 @@ class AuthController(RESTResource):
         """
         Return the request's token, with a new expiry time if login_autorenew is set.
 
+        The session for the web interfaces is given the same expiry time.
+
         :return: JSON with 'token', 'result' and 'description'
         :raises cherrypy.HTTPError: 401 if the request's token is not valid (any more)
         """
@@ -165,8 +170,8 @@ class AuthController(RESTResource):
             raise cherrypy.HTTPError(401, 'Unauthorized')
         self.logger.debug('- renew_token(): decoded old token = {}'.format(old_token))
 
+        new_token = dict(old_token)
         if self.module.login_autorenew:
-            new_token = dict(old_token)
             new_token['iat'] = self.module.shtime.now()
             new_token['exp'] = self.module.shtime.now() + timedelta(hours=self.module.login_expiration)
             response['token'] = self._encode_token(new_token, secret)
@@ -179,6 +184,8 @@ class AuthController(RESTResource):
         else:
             response['token'] = self._encode_token(old_token, secret)
             response['description'] = 'token not renewed'
+        if self._users_with_password():
+            self.module.webif_session.start(new_token, secret)
         response['result'] = 'ok'
 
         return json.dumps(response)
@@ -255,5 +262,33 @@ class AuthController(RESTResource):
             path='/authenticate/renew',
             tags=['authenticate'],
             response_example='{"token": "<renewed jwt>"}',
+        )
+    ]
+
+    def delete(self, resource=''):
+        """
+        Handle DELETE requests
+
+        :param resource: 'session' ends the session for the web interfaces in the requesting browser
+        :return: JSON ``{"result": "ok"}``
+        :raises cherrypy.HTTPError: 404 for any other resource
+        """
+        if resource != 'session':
+            raise cherrypy.HTTPError(404)
+        self.module.webif_session.end()
+        return json.dumps({'result': 'ok'})
+
+    delete.expose_resource = True
+    delete.authentication_needed = False
+    delete.api_doc = [
+        ApiDoc(
+            summary='Log out of the web interfaces of the plugins',
+            method='delete',
+            path='/authenticate/session',
+            auth=False,
+            tags=['authenticate'],
+            description='Removes the session cookie set on login. It needs no token, so it also works with an '
+            'expired one. API tokens stay valid.',
+            response_example='{"result": "ok"}',
         )
     ]

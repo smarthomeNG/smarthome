@@ -22,6 +22,7 @@ import jwt
 
 from lib.utils import Utils
 from modules.admin.api_auth import AuthController
+from modules.admin.webif_session import WebifSession
 
 SECRET = 'test-secret-with-at-least-32-bytes!'
 PASSWORD = 'correct horse battery staple'
@@ -40,6 +41,7 @@ def make_controller(users=None, autorenew=True):
         login_expiration=8,
         login_autorenew=autorenew,
     )
+    module.webif_session = WebifSession(module)
     return AuthController(module)
 
 

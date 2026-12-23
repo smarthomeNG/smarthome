@@ -78,6 +78,8 @@ Datei *etc/module.yaml*
 | password                | **Optional**: Das Passwort mit dem man sich zur Nutzung der Webinterfaces authentifizieren muss im   |
 |                         | Klartext. Standardmäßig ist kein Passwort gesetzt. Wenn kein Passwort (oder Hashed-Passwort) gesetzt |
 |                         | ist, ist der Zugriff auf die Webinterfaces ohne Anmeldung möglich.                                   |
+|                         | Wer im Admin Interface angemeldet ist, muss sich im selben Browser für die Webinterfaces der Plugins |
+|                         | nicht noch einmal anmelden.                                                                          |
 +-------------------------+------------------------------------------------------------------------------------------------------+
 | hashed_password         | **Optional**: Das Passwort für die Basis-Authentifizierung an Webinterfaces als Hash-Wert. Kann      |
 |                         | anstelle von **password** verwendet werden, wenn kein Klartext-Passwort in der Konfigurationsdatei   |
