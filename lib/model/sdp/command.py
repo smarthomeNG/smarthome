@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import ast
 import logging
 import re
 from collections.abc import Mapping
@@ -48,6 +49,41 @@ from lib.model.sdp.globals import (
     COMMAND_PARAMS,
     MINMAXKEYS,
 )
+
+
+# name the value is bound to in the namespace of a params expression
+_VALUE_NAME = '__sdp_value__'
+
+
+def _eval_param(expression: str, placeholder: str, value: Any) -> Any:
+    """
+    Evaluate a params expression with ``value`` as data.
+
+    The value is never parsed as code. A placeholder outside string literals
+    stands for the value; a string holding a Python literal counts as that
+    literal. A placeholder inside a string literal stands for ``str(value)``.
+
+    :param expression: expression from commands.py
+    :param placeholder: text in the expression standing for the value
+    :param value: value of the item
+    :return: result of the expression
+    """
+    text = str(value)
+    tree = ast.parse(expression.replace(placeholder, _VALUE_NAME), mode='eval')
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                node.value = node.value.replace(_VALUE_NAME, text)
+            elif isinstance(node.value, bytes):
+                node.value = node.value.replace(_VALUE_NAME.encode(), text.encode())
+
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            pass
+
+    return eval(compile(tree, '<params>', 'eval'), {**globals(), _VALUE_NAME: value})
 
 
 #############################################################################################################################################################################################################################################
@@ -573,13 +609,8 @@ class SDPCommandJSON(SDPCommand):
                 if idx and (1 <= int(idx[1]) <= 3):
                     val = kwargs['custom'][int(idx[1])]
             elif isinstance(val, tuple):
-                # accepted risk: eval() here runs a commands.py-defined expression with the
-                # bound item's write value spliced in. commands.py is plugin/admin-authored,
-                # same trust level as the rest of the plugin config; see the warning in
-                # dev/sample_smartdevice_plugin/commands.py before using this feature.
                 try:
-                    expr = str(val[0]).replace('{' + CMD_STR_VALUE + '}', str(data))
-                    val = eval(expr)
+                    val = _eval_param(str(val[0]), '{' + CMD_STR_VALUE + '}', data)
                 except Exception as e:
                     raise ValueError(f'invalid data: eval expression {val} with argument {data} raised error: {e}')
 
@@ -683,11 +714,8 @@ class SDPCommandViessmann(SDPCommand):
             if val == 'VAL':
                 val = data
             elif isinstance(val, tuple):
-                # accepted risk: same as SDPCommandJSON._build_dict.check_value above --
-                # see dev/sample_smartdevice_plugin/commands.py for the usage warning.
                 try:
-                    expr = str(val[0]).replace('VAL', str(data))
-                    val = eval(expr)
+                    val = _eval_param(str(val[0]), 'VAL', data)
                 except Exception as e:
                     raise ValueError(f'invalid data: eval expression {val} with argument {data} raised error: {e}')
 
