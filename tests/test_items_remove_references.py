@@ -69,6 +69,37 @@ class TestRemoveReferencesStripsTriggerEntry(_PersistedBase):
         self.assertEqual(result, {'removed': [('source', ['trigger'])], 'skipped_ambiguous': []})
 
 
+class TestRemoveReferencesOnChangeForms(_PersistedBase):
+    """on_change as a plain string, and entries with a destination item"""
+
+    def _remove(self, on_change):
+        self.sh.items.create_item('target', {'type': 'num'})
+        self.sh.items.create_item('other', {'type': 'num'})
+        self.sh.items.create_item('source', {'type': 'num', 'on_change': on_change})
+        result = self.sh.items.remove_references('target')
+        return result, self._read_file('created')['source'].get('on_change')
+
+    def test_plain_string(self):
+        result, on_change = self._remove('sh.target()')
+        self.assertIsNone(on_change)
+        self.assertEqual({'removed': [('source', ['on_change'])], 'skipped_ambiguous': []}, result)
+
+    def test_expression_assigned_to_another_item(self):
+        result, on_change = self._remove(['other = sh.target()', 'other = 5'])
+        self.assertEqual(['other = 5'], on_change)
+        self.assertEqual({'removed': [('source', ['on_change'])], 'skipped_ambiguous': []}, result)
+
+    def test_assignment_to_the_target_is_reported_as_skipped(self):
+        result, on_change = self._remove(['target = 5', 'other = 5'])
+        self.assertEqual(['target = 5', 'other = 5'], on_change)
+        self.assertEqual({'removed': [], 'skipped_ambiguous': [('source', 'on_change', 'target')]}, result)
+
+    def test_ambiguous_plain_string_is_left_alone(self):
+        result, on_change = self._remove('sh.target() + sh.other()')
+        self.assertEqual('sh.target() + sh.other()', on_change)
+        self.assertEqual([], result['removed'])
+
+
 class TestRemoveReferencesStripsEvalTriggerKey(_PersistedBase):
     def test_remove_references_drops_target_from_eval_trigger_list(self):
         self.sh.items.create_item('target', {'type': 'num'}, persist=True)

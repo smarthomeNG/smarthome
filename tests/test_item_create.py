@@ -193,6 +193,16 @@ class TestCreateItemStructExpansion(_Base):
         self.assertEqual(item.conf['custom'], 'kept')
         self.assertIsNotNone(self.sh.items.return_item('top.x.sub'))
 
+    def test_marked_list_is_joined_with_the_list_of_the_struct(self):
+        struct = collections.OrderedDict({'type': 'num', 'my_list': ['one']})
+        self.sh.items.structs.add_struct_definition('', 'test.lists', struct)
+
+        config = {'struct': 'test.lists', 'my_list': ['merge*', 'two']}
+        item = self.sh.items.create_item('x', config, persist=False)
+
+        self.assertEqual(['one', 'two'], item.conf['my_list'])
+        self.assertEqual(['merge*', 'two'], config['my_list'])
+
     def test_config_without_struct_keeps_attribute_value_types(self):
         # no 'struct' anywhere must skip the stringifying expansion machinery entirely
         item = self.sh.items.create_item('plain', {'type': 'bool', 'custom_flag': True}, persist=False)
@@ -219,6 +229,22 @@ class TestCreateItemStructPersistence(_Base):
         self.assertEqual(data['x']['struct'], 'test.widget')
         # struct content must stay unexpanded on disk - only the live Item gets it
         self.assertNotIn('sub', data['x'])
+
+    def test_merge_markers_stay_in_the_yaml_only(self):
+        for persist in (True, False):
+            with self.subTest(persist=persist):
+                path = f'x{persist}'
+                config = {'my_list': ['merge*', 'one'], 'sub': {'my_list': ['merge_unique*', 'two']}}
+
+                item = self.sh.items.create_item(path, config, persist=persist)
+
+                self.assertEqual(['one'], item.conf['my_list'])
+                self.assertEqual(['two'], self.sh.items.return_item(f'{path}.sub').conf['my_list'])
+                self.assertEqual('merge*', config['my_list'][0])
+
+        yf = shyaml.yamlfile(os.path.join(self.tmpdir.name, 'created' + YAML_FILE))
+        yf.load()
+        self.assertEqual(['merge*', 'one'], yf.data['xTrue']['my_list'])
 
 
 if __name__ == '__main__':

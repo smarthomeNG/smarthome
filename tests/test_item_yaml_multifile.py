@@ -364,7 +364,9 @@ class TestEditSpanningItem(_SpanningBase):
 
         self.assertEqual(['merge*', 'one', 'two'], self._config('p.a')['my_list'])
         self.items.edit_item(self.items.return_item('p.a'), {'my_list': ['merge*', 'one', 'three']})
-        self._reload()
+        self.assertEqual(['one', 'three'], self.items.return_item('p.a').conf['my_list'])
+        self.assertEqual(['merge*', 'one', 'three'], self._config('p.a')['my_list'])
+        self.assert_restart_keeps_the_tree()
         self.assertEqual(['one', 'three'], self.items.get_source_config('p.a')['my_list'])
 
     def test_unparsable_other_file_does_not_block_the_edit(self):

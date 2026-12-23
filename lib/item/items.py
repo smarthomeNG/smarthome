@@ -69,6 +69,7 @@ from lib.constants import (
     ITEM_DEFAULTS,
     KEY_EVAL_TRIGGER,
     KEY_INSTANCE,
+    KEY_STRUCT,
     KEY_TRIGGER,
     PLUGIN_REMOVE_ITEM,
     PLUGIN_RENAME_ITEM,
@@ -188,6 +189,22 @@ def _to_ordereddict(value):
     if isinstance(value, list):
         return [_to_ordereddict(v) for v in value]
     return value
+
+
+def _without_merge_markers(config: Mapping[str, object]) -> dict[str, object]:
+    """
+    Return the config of an item and its child items without list merge markers, as the item file parser does
+
+    :param config: attribute configuration; not changed
+    """
+    stripped: dict[str, object] = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            value = _without_merge_markers(value)
+        elif isinstance(value, list) and value and value[0] in lib.config.LIST_MERGE_MARKERS:
+            value = value[1:]
+        stripped[key] = value
+    return stripped
 
 
 def _config_has_struct_ref(config):
@@ -689,6 +706,8 @@ class Items:
             try:
                 if _config_has_struct_ref(item_config):
                     item_config = self._expand_struct_refs(path, item_config)
+                else:
+                    item_config = _without_merge_markers(item_config)
                 item = self._construct_and_link(path, item_config, parent=parent)
             except Exception as e:
                 raise ValueError(f"Item '{path}' cannot be created: {e}") from e
@@ -738,7 +757,9 @@ class Items:
         for item in self.return_items():
             refresh_magic_eval(item, self)
 
-    def _expand_struct_refs(self, path, config):
+    def _expand_struct_refs(
+        self, path: str, config: Mapping[str, object], ancestors: Mapping[str, Mapping[str, object]] | None = None
+    ) -> collections.OrderedDict:
         """
         Expand every 'struct' attribute in *config* (including ones nested
         in child-item dicts within it), the same way lib.config does for
@@ -748,8 +769,8 @@ class Items:
         a struct registered by a plugin (add_struct_definition()) after
         startup is picked up too, not just structs known at boot time.
 
-        Only called by create_item() when _config_has_struct_ref(config) is
-        True: the underlying lib.config.merge() machinery stringifies
+        Only called if a struct is involved: the underlying
+        lib.config.merge() machinery stringifies
         scalar attribute values as a side effect (matching how normal
         YAML-loaded item configs already behave, since YAML text is
         inherently string-based and Item does its own type-casting from
@@ -760,22 +781,107 @@ class Items:
 
         :param path: Full dotted path of the item *config* is for
         :param config: Attribute configuration dict to expand
-        :type path: str
-        :type config: dict
+        :param ancestors: struct references of the items above *path*, by item path (see _ancestor_struct_refs());
+                          what their structs define for *path* is included in the result
         :return: *config* with every 'struct' reference expanded
-        :rtype: collections.OrderedDict
         """
-        parent_path, _sep, leaf_name = path.rpartition('.')
-        wrapped = collections.OrderedDict({leaf_name: _to_ordereddict(config)})
+        ancestors = ancestors or {}
+        wrapped: Mapping[str, object] = config
+        node_path = path
+        while node_path:
+            node_path, _sep, name = node_path.rpartition('.')
+            wrapped = {**ancestors.get(node_path, {}), name: wrapped}
         result = collections.OrderedDict()
         lib.config.search_for_struct_in_items(
-            wrapped, self.structs._struct_definitions, result, source_name='create_item', parent=parent_path
+            _to_ordereddict(wrapped), self.structs._struct_definitions, result, source_name='expand_struct_refs'
         )
+        lib.config.remove_special_listentries(result)
         # the expanded config is nested under the item's full path, parents included
         expanded = result
         for name in path.split('.'):
             expanded = expanded.get(name, collections.OrderedDict())
         return expanded
+
+    def _ancestor_struct_refs(self, item: Item) -> dict[str, dict[str, object]]:
+        """
+        Return the struct references of the items above *item*, as their yaml files define them
+
+        :param item: the item
+        :return: the ``struct`` attribute, and ``instance`` if set, of each ancestor using a struct, by item path
+        """
+        refs: dict[str, dict[str, object]] = {}
+        path = item.property.path
+        while path := path.rpartition('.')[0]:
+            ancestor = self.return_item(path)
+            if ancestor is None or not ancestor._filename or KEY_STRUCT not in ancestor._source_config:
+                continue
+            authored = self.current_config_for_edit(ancestor)
+            if KEY_STRUCT in authored:
+                refs[path] = {key: authored[key] for key in (KEY_STRUCT, KEY_INSTANCE) if key in authored}
+        return refs
+
+    def _struct_definition(self, item: Item) -> dict[str, object] | None:
+        """
+        Return what the structs of the items above define for an item that no yaml file defines
+
+        :param item: the item
+        :return: the attributes, without child items; None if *item* is persisted or no struct defines it
+        """
+        if item._filename:
+            return None
+        ancestors = self._ancestor_struct_refs(item)
+        if not ancestors:
+            return None
+        expanded = self._expand_struct_refs(item.property.path, {}, ancestors)
+        if not expanded:
+            return None
+        return {key: value for key, value in expanded.items() if not isinstance(value, dict)}
+
+    def _struct_overrides(self, item: Item, config: Mapping[str, object]) -> tuple[str | None, Mapping[str, object]]:
+        """
+        Return the file an edit of an item is written to, and the config to write
+
+        For an item that only a struct defines, these are the file with the struct reference and the attributes
+        that differ from the struct.
+
+        :param item: the item to be edited
+        :param config: complete new attribute configuration
+        :return: file (basename without extension), None if there is nothing to write; config
+        """
+        defined = self._struct_definition(item)
+        if defined is None:
+            return item._filename, config
+        overrides = {
+            key: value
+            for key, value in config.items()
+            if key not in defined or lib.config.normalize_attr_value(value) != defined[key]
+        }
+        if not overrides:
+            return None, overrides
+        # a file loaded before the one with the struct reference would be overridden by the struct
+        filenames = [
+            name
+            for path in self._ancestor_struct_refs(item)
+            for name, node in self._defining_nodes(path, '').items()
+            if KEY_STRUCT in node
+        ]
+        return max(filenames, key=lambda name: name + shyaml.YAML_FILE), overrides
+
+    def _expand_edit_config(self, item: Item, config: Mapping[str, object]) -> Mapping[str, object]:
+        """
+        Return the attributes an existing item gets from *config* and from the structs that apply to it, as at startup
+
+        :param item: the item *config* is for
+        :param config: complete attribute configuration, as written in the yaml file
+        :return: the attributes without list merge markers; if a struct applies to the item, expanded and without
+                 the child items a struct defines
+        """
+        is_defined_in_files = item._filename or self._struct_definition(item) is not None
+        ancestors = self._ancestor_struct_refs(item) if is_defined_in_files else {}
+        if not ancestors and not _config_has_struct_ref(config):
+            return _without_merge_markers(config)
+        expanded = self._expand_struct_refs(item.property.path, config, ancestors)
+        return {key: value for key, value in expanded.items() if not isinstance(value, dict)}
 
     @staticmethod
     def _load_yaml_file(yf, filename):
@@ -1317,14 +1423,15 @@ class Items:
             if notify_plugins:
                 bind_to_plugins(child)
 
-    def _parse_edited_config(self, item: Item, config: Mapping[str, object]) -> dict[str, object]:
+    def _parse_edited_config(self, item: Item, config: Mapping[str, object], filename: str | None) -> dict[str, object]:
         """
         Parse and check the new config of an item without changing the item
 
         :param item: the item to be edited
-        :param config: complete new attribute configuration
+        :param config: complete new attribute configuration, with structs expanded
+        :param filename: the yaml file the edit is written to (basename without extension), None if it is not written
         :return: the instance attributes of *item* that result from *config*
-        :raises ValueError: *config* is invalid or the item's yaml file cannot hold it
+        :raises ValueError: *config* is invalid or the yaml file cannot hold the item
         """
         path = item.property.path
         try:
@@ -1334,20 +1441,26 @@ class Items:
             check_crontab(attributes['_crontab'], self._sh.shtime.now())
         except Exception as e:
             raise ValueError(f"Item '{path}' cannot be edited: {e}") from e
-        if item._filename:
-            self._check_persistable(item._filename, path)
+        if filename:
+            self._check_persistable(filename, path)
         return attributes
 
     def _apply_edit(
-        self, item, attributes: Mapping[str, object], config: Mapping[str, object], notify_plugins: bool
+        self,
+        item,
+        attributes: Mapping[str, object],
+        config: Mapping[str, object],
+        notify_plugins: bool,
+        filename: str | None,
     ) -> None:
         """
         Give an item new config attributes, wire it up again and write its yaml file
 
         :param item: the item, already detached from triggers and scheduler
         :param attributes: result of _parse_edited_config()
-        :param config: the config *attributes* result from
+        :param config: the config to write to the yaml file, with struct references unexpanded
         :param notify_plugins: see edit_item()
+        :param filename: the yaml file to write to (basename without extension), None to write nothing
         """
         if notify_plugins:
             # Undo old plugin bindings before re-parsing
@@ -1380,8 +1493,9 @@ class Items:
             )
             item._value = ITEM_DEFAULTS[item._type]
 
-        if item._filename:
-            self._persist_edited_config(item.property.path, item._filename, config)
+        if filename:
+            self._persist_edited_config(item.property.path, filename, config)
+            item._filename = filename
 
     def _undo_edit(self, item: Item, previous: Mapping[str, object], notify_plugins: bool) -> None:
         """
@@ -1423,6 +1537,15 @@ class Items:
         *config* is the COMPLETE new attribute set, same convention as
         create_item() — omitting a key resets it to its default, there is
         no separate partial-patch/delete-sentinel scheme.
+
+        A 'struct' attribute in *config* is expanded as in create_item(),
+        and a persisted item below an item using a struct keeps what that
+        struct defines for it. The yaml file gets *config* unexpanded; for an
+        item that only a struct defines, it gets the attributes that differ
+        from the struct. Omitting an attribute the struct defines resets it
+        to the value of the struct. Child
+        items are left alone: those of a struct that the edit adds or
+        removes are created or dropped by the next restart.
 
         Other items' incoming trigger/hysteresis_input registrations onto
         *item* live on THIS item's own _items_to_trigger list, which an
@@ -1470,7 +1593,9 @@ class Items:
         :rtype: Item
         :raises ValueError: *config* is invalid or the yaml file cannot hold it
         """
-        attributes = self._parse_edited_config(item, config)
+        filename, config = self._struct_overrides(item, config)
+        effective_config = self._expand_edit_config(item, config)
+        attributes = self._parse_edited_config(item, effective_config, filename)
         previous = {name: vars(item)[name] for name in (*attributes, '_value') if name in vars(item)}
 
         # Undo this item's own OUTGOING trigger/hysteresis_input wiring
@@ -1487,10 +1612,12 @@ class Items:
             )
             paused_plugins = []
         else:
-            old_config = self.current_config_for_edit(item)
-            type_changed = old_config.get('type') != config.get('type')
-            present_keys = set(old_config) | set(config)
-            changed_keys = {key for key in present_keys if old_config.get(key, _MISSING) != config.get(key, _MISSING)}
+            old_config = self._expand_edit_config(item, self.current_config_for_edit(item))
+            type_changed = old_config.get('type') != effective_config.get('type')
+            present_keys = set(old_config) | set(effective_config)
+            changed_keys = {
+                key for key in present_keys if old_config.get(key, _MISSING) != effective_config.get(key, _MISSING)
+            }
 
             def _plugin_is_touched(plugin_name):
                 """
@@ -1541,7 +1668,7 @@ class Items:
 
         try:
             try:
-                self._apply_edit(item, attributes, config, notify_plugins)
+                self._apply_edit(item, attributes, config, notify_plugins, filename)
             except Exception:
                 self._undo_edit(item, previous, notify_plugins)
                 raise
@@ -2490,17 +2617,27 @@ class Items:
         :rtype: list
         """
         target = self.return_item(path)
-        pattern = re.compile(r'\b' + re.escape(path) + r'\b')
+        return [
+            (other, *reference)
+            for other in self.return_items()
+            if other is not target
+            for reference in self._references_of(other, path)
+        ]
 
-        results = []
-        for other in self.return_items():
-            if other is target:
-                continue
-            for attr_name, text in self._reference_candidates(other):
-                if text and pattern.search(text):
-                    unambiguous = self._is_unambiguous_reference(attr_name, text, path)
-                    results.append((other, attr_name, text, unambiguous))
-        return results
+    def _references_of(self, item: Item, path: str) -> list[tuple[str, str, bool]]:
+        """
+        Return the textual references of *item* to the item *path*, see find_references()
+
+        :param item: the item to search
+        :param path: path of the referenced item
+        :return: (attribute_name, attribute_value, unambiguous), one per match
+        """
+        pattern = re.compile(r'\b' + re.escape(path) + r'\b')
+        return [
+            (attr_name, text, self._is_unambiguous_reference(attr_name, text, path))
+            for attr_name, text in self._reference_candidates(item)
+            if pattern.search(text)
+        ]
 
     # Item paths only ever contain ASCII letters, digits and underscores
     # (lib/config.py's valid_item_chars) — deliberately not \w, which is
@@ -2615,9 +2752,11 @@ class Items:
         If *item* is persisted, its on-disk YAML entries ARE that complete
         config: those of all files defining the item are merged as at
         startup, with any child-item blocks (dict-valued keys)
-        stripped, since edit_item() handles children separately. If not
-        persisted, falls back to reading the known core fields plus
-        item.conf — accurate for every attribute find_references() can
+        stripped, since edit_item() handles children separately. An item that
+        only the struct of an item above defines has the attributes of that
+        struct. Any other item that is not persisted falls back to reading
+        the known core fields plus item.conf — accurate for every attribute
+        find_references() can
         detect, but may not preserve more obscure attributes that were
         never written to a config dict in the first place.
 
@@ -2636,6 +2775,8 @@ class Items:
             nodes = self._defining_nodes(item.property.path, item._filename)
             if nodes:
                 return self._merge_attributes(nodes.values())
+        elif self._struct_definition(item) is not None:
+            return copy.deepcopy(item._source_config)
 
         config = dict(item.conf)
         config.pop(KEY_INSTANCE, None)
@@ -2665,6 +2806,8 @@ class Items:
         Ambiguous references (something else the referencing attribute
         also depends on) are left untouched and reported back, not
         treated as an error — there is no safe automatic action for them.
+        The same goes for references that are still there after the edit,
+        e.g. because the struct of the item contains them.
 
         ``trigger``/``hysteresis_input`` matches are mechanical (the
         whole matched value IS the bare path) — the trigger list entry is
@@ -2715,7 +2858,9 @@ class Items:
                 elif attr_name == 'hysteresis_input':
                     config.pop('hysteresis_input', None)
                 elif attr_name in ('on_change', 'on_update'):
-                    remaining = [text for text in config.get(attr_name, []) if text != value]
+                    entries = config.get(attr_name, [])
+                    entries = [entries] if isinstance(entries, str) else entries
+                    remaining = [text for text in entries if split_destitem_from_value(str(text))[1] != value]
                     if remaining:
                         config[attr_name] = remaining
                     else:
@@ -2728,7 +2873,13 @@ class Items:
             removed = []
             for ref_item, entry in pending.items():
                 self.edit_item(ref_item, entry['config'])
-                removed.append((ref_item.property.path, sorted(entry['attrs'])))
+                left = [
+                    (name, value) for name, value, unambiguous in self._references_of(ref_item, path) if unambiguous
+                ]
+                skipped.extend((ref_item.property.path, name, value) for name, value in left)
+                attrs = entry['attrs'] - {name for name, _value in left}
+                if attrs:
+                    removed.append((ref_item.property.path, sorted(attrs)))
 
         return {'removed': removed, 'skipped_ambiguous': skipped}
 
