@@ -1,7 +1,7 @@
 """
 Minimal MQTT 3.1.1 broker on localhost, to run the mqtt module with its real paho client.
 
-It accepts every connection and records the packets it receives; it does not route messages.
+It records the packets it receives and does not route messages. It accepts every connection unless `connack` is set.
 """
 
 import logging
@@ -9,6 +9,7 @@ import socket
 import struct
 import threading
 import time
+from dataclasses import dataclass, field
 
 CONNECT, PUBLISH, SUBSCRIBE, UNSUBSCRIBE, PINGREQ, DISCONNECT = 1, 3, 8, 10, 12, 14
 
@@ -49,8 +50,17 @@ def wait_for(condition, timeout=5.0):
     return True
 
 
+@dataclass
+class ConnectionReset:
+    """Steps of a connection the broker resets, each taken when its event is set."""
+
+    answer: threading.Event = field(default_factory=threading.Event)  # send the CONNACK
+    reset: threading.Event = field(default_factory=threading.Event)  # reset the connection
+
+
 class Broker:
     def __init__(self):
+        self.connack = 0  # code of the CONNACK, the connection is closed if it is not 0
         self.packets = []  # (packet type, topic or None, payload)
         self._server = socket.create_server(('127.0.0.1', 0))
         self.port = self._server.getsockname()[1]
@@ -72,15 +82,19 @@ class Broker:
 
     def reset_next_connection(self):
         """
-        Reset the next connection shortly after its CONNACK
+        Reset the next connection after its CONNACK
 
-        :return: event to set when the client is ready to be answered
+        :return: events that trigger the steps
         """
-        self._reset = threading.Event()
+        self._reset = ConnectionReset()
         return self._reset
 
     def topics(self, packet_type):
         return [topic for kind, topic, _ in list(self.packets) if kind == packet_type]
+
+    def subscribed_qos(self, topic):
+        """Return the QoS of each SUBSCRIBE for `topic`, in the order received."""
+        return [payload[0] for kind, name, payload in list(self.packets) if kind == SUBSCRIBE and name == topic]
 
     def messages(self):
         return [(topic, payload) for kind, topic, payload in list(self.packets) if kind == PUBLISH]
@@ -125,10 +139,12 @@ class Broker:
         if kind == CONNECT:
             reset, self._reset = self._reset, None
             if reset:
-                reset.wait(5)
-            connection.sendall(b'\x20\x02\x00\x00')
+                reset.answer.wait(5)
+            connection.sendall(b'\x20\x02\x00' + bytes([self.connack]))
+            if self.connack:
+                return False
             if reset:
-                time.sleep(0.1)  # the client reads the CONNACK before the reset discards it
+                reset.reset.wait(5)
                 connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
                 return False
         elif kind == SUBSCRIBE:

@@ -33,6 +33,7 @@ import os
 
 
 DBGHIGH = 13  # numeric level of logger.dbghigh()
+_NO_ITEM = '*no_item*'  # key of a topic's first subscription without item, further ones have a number appended
 
 
 def compile_select(expression):
@@ -154,8 +155,8 @@ class MqttPlugin(SmartPlugin):
             with self._subscribed_topics_lock:
                 for topic in self._subscribed_topics:
                     # stop subscription to all items for this topic
-                    for item_path in self._subscribed_topics[topic]:
-                        if item_path == '*no_item*':
+                    for item_path, subscription in self._subscribed_topics[topic].items():
+                        if subscription['item'] is None:
                             self.logger.info(f'Unsubscribing from topic {topic}')
                         else:
                             self.logger.info(f'Unsubscribing from topic {topic} for item {item_path}')
@@ -223,7 +224,7 @@ class MqttPlugin(SmartPlugin):
         payload_type = self._subscribed_topics[topic][item_path].get('payload_type', None)
         callback = self._subscribed_topics[topic][item_path].get('callback', None)
         bool_values = self._subscribed_topics[topic][item_path].get('bool_values', None)
-        if item_path == '*no_item*':
+        if self._subscribed_topics[topic][item_path]['item'] is None:
             self.logger.info(f"Subscribing to topic {topic}, payload_type '{payload_type}' - callback={callback}")
         else:
             self.logger.info(f"Subscribing to topic {topic}, payload_type '{payload_type}' - for item '{item_path}'")
@@ -242,6 +243,9 @@ class MqttPlugin(SmartPlugin):
         Add mqtt subscription to subscribed_topics list
 
         subscribing is done directly, if subscriptions have been started by self.start_subscriptions()
+
+        An item has one subscription per topic, adding it again replaces the earlier one. Without item, a topic can
+        have several subscriptions, which differ in callback, payload_type or bool_values.
 
         :param topic:        topic to subscribe to
         :param payload_type: payload type of the topic (for this subscription to the topic)
@@ -263,36 +267,49 @@ class MqttPlugin(SmartPlugin):
             payload_type = 'dict'
 
         with self._subscribed_topics_lock:
-            # test if topic is new
-            if not self._subscribed_topics.get(topic, None):
-                self._subscribed_topics[topic] = {}
-            # add this item to topic
+            subscriptions = self._subscribed_topics.setdefault(topic, {})
+            if callback is None:
+                if item is None:
+                    callback = self._on_mqtt_message
+                else:
+                    callback = functools.partial(self._on_mqtt_item_message, item, select=compiled_select)
+            subscription = {
+                'item': item,
+                'qos': None,
+                'payload_type': payload_type,
+                'callback': callback,
+                'bool_values': bool_values,
+            }
             if item is None:
-                item_path = '*no_item*'
+                item_path = self._no_item_key(subscriptions, subscription)
             else:
                 item_path = item.property.path
-            # an item's repeated subscription keeps its number, so the mqtt module replaces the earlier one
-            previous = self._subscribed_topics[topic].get(item_path) if item is not None else None
-            current = previous['current'] if previous else next(self._subscription_numbers)
-            self._subscribed_topics[topic][item_path] = {}
-            self._subscribed_topics[topic][item_path]['current'] = current
-            self._subscribed_topics[topic][item_path]['item'] = item
-            self._subscribed_topics[topic][item_path]['qos'] = None
-            self._subscribed_topics[topic][item_path]['payload_type'] = payload_type
-            if callback:
-                self._subscribed_topics[topic][item_path]['callback'] = callback
-            elif item is not None:
-                self._subscribed_topics[topic][item_path]['callback'] = functools.partial(
-                    self._on_mqtt_item_message, item, select=compiled_select
-                )
-            else:
-                self._subscribed_topics[topic][item_path]['callback'] = self._on_mqtt_message
-            self._subscribed_topics[topic][item_path]['bool_values'] = bool_values
+            # a repeated subscription keeps its number, so the mqtt module replaces the earlier one
+            previous = subscriptions.get(item_path)
+            subscription['current'] = previous['current'] if previous else next(self._subscription_numbers)
+            subscriptions[item_path] = subscription
 
         if self._subscriptions_started:
             # directly subscribe to added subscription, if subscribtions are started
             self._start_subscription(topic, item_path)
         return
+
+    def _no_item_key(self, subscriptions: dict, subscription: dict) -> str:
+        """
+        Return the key under which a subscription without item is stored
+
+        :param subscriptions: subscriptions of the topic
+        :param subscription:  subscription to store
+        :return:              key of the equal subscription if there is one, otherwise an unused key
+        """
+        for key, existing in subscriptions.items():
+            if all(
+                existing[name] == subscription[name] for name in ('item', 'callback', 'payload_type', 'bool_values')
+            ):
+                return key
+        if _NO_ITEM not in subscriptions:
+            return _NO_ITEM
+        return f'{_NO_ITEM}{next(self._subscription_numbers)}'
 
     def publish_topic(self, topic, payload, item=None, qos=None, retain=False, bool_values=None):
         """

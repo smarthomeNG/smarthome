@@ -151,6 +151,52 @@ class TestRepeatedSubscription(unittest.TestCase):
         self.assertEqual(item.writes, ['1'])
 
 
+class TestSubscriptionsWithoutItem(unittest.TestCase):
+    TOPIC = 'device/state'
+
+    def setUp(self):
+        self.module = make_mqtt_module()
+        self.plugin = _make_plugin(self.module)
+        self.received = []
+
+    def _first(self, topic, payload, qos=None, retain=None):
+        self.received.append(('first', payload))
+
+    def _second(self, topic, payload, qos=None, retain=None):
+        self.received.append(('second', payload))
+
+    def _deliver(self):
+        self.module._on_mqtt_message(None, None, Message(self.TOPIC, b'1'))
+
+    def test_each_callback_gets_the_message(self):
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=self._first)
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=self._second)
+        self.plugin.start_subscriptions()
+
+        self._deliver()
+
+        self.assertEqual(self.received, [('first', '1'), ('second', '1')])
+
+    def test_stop_removes_all_subscriptions(self):
+        self.plugin.start_subscriptions()
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=self._first)
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=self._second)
+
+        self.plugin.stop_subscriptions()
+
+        self.assertEqual(self.module._subscribed_topics, {})
+        self.assertNotIn(self.TOPIC, broker_topics(self.module))
+
+    def test_repeated_subscription_is_delivered_once(self):
+        self.plugin.start_subscriptions()
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=self._first)
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=self._first)
+
+        self._deliver()
+
+        self.assertEqual(self.received, [('first', '1')])
+
+
 class TestRemovedItem(unittest.TestCase):
     TOPIC = 'device/state'
 

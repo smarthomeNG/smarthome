@@ -43,7 +43,7 @@ from lib.utils import Utils
 
 
 class Mqtt(Module):
-    version = '1.8.2'
+    version = '1.8.3'
     longname = 'MQTT module for SmartHomeNG'
 
     __plugif_CallbackTopics = {}  # for plugin interface
@@ -171,7 +171,7 @@ class Mqtt(Module):
         self._connected = False
         self._connect_failed = False
         self._got_disconnected = False
-        self._connect_result = ''
+        self._refused_code = None  # CONNACK code of the last connection attempt, if the broker refused it
 
         # tls ...
         # ca_certs ...
@@ -354,6 +354,8 @@ class Mqtt(Module):
         :param subscriber_type:
         :param callback:
         :param payload_type:
+        :param bool_values:
+        :param qos:          quality of service requested by this subscriber, None for the default of the module
         """
         if self._subscribed_topics[topic].get(subscription_source, None):
             self.logger.warning(
@@ -366,7 +368,7 @@ class Mqtt(Module):
         self._subscribed_topics[topic][subscription_source]['callback'] = callback
         self._subscribed_topics[topic][subscription_source]['payload_type'] = payload_type
         self._subscribed_topics[topic][subscription_source]['bool_values'] = bool_values
-        # self._subscribed_topics[topic]['qos'] = qos
+        self._subscribed_topics[topic][subscription_source]['qos'] = qos
         self.logger.info(
             "_add_subscription_definition: {} '{}' is subscribing to topic '{}'".format(
                 subscriber_type, subscription_source, topic
@@ -385,7 +387,8 @@ class Mqtt(Module):
         :param source:       name of plugin or logic which want's to publish a topic
         :param topic:        topic to subscribe to
         :param callback:     plugin callback function or name of logic for logics-callbacks
-        :param qos:          Optional: quality of service (0-2) otherwise the default of the mqtt plugin will be used
+        :param qos:          Optional: quality of service (0-2) otherwise the default of the mqtt plugin will be used.
+                             With several subscribers, the broker delivers the topic with the highest one
         :param payload_type: Optional: 'str', 'num', 'bool', 'list', 'dict', 'scene', 'bytes'
         :param item_type:    Type of item (used for casting)
         :param bool_values:  List with values used for representation of bool items
@@ -406,8 +409,11 @@ class Mqtt(Module):
         )
         # self.logger.debug("subscribe_topic: inspect.stack()[2][3] = '{}', inspect.stack()[3][3] = '{}'".format(inspect.stack()[2][3], inspect.stack()[3][3]))
 
-        if qos is None:
-            qos = self.qos
+        if qos is not None and qos not in (0, 1, 2):
+            self.logger.warning(
+                f"subscribe_topic: topic '{topic}', source '{source}': Invalid qos '{qos}', using default"
+            )
+            qos = None
 
         if bool_values:
             if not (isinstance(bool_values, list) and len(bool_values) == 2):
@@ -425,35 +431,28 @@ class Mqtt(Module):
             )
             payload_type = 'str'
 
-        if not self._subscribed_topics.get(topic, None):
-            # self.logger.info("subscribe_topic: No MQTT Subscription to topic '{}' exists yet, adding topic".format(topic))
-            self.logger.info("subscribe_topic: Adding topic '{}'".format(topic))
-            with self._subscribed_topics_lock:
-                # add topic
+        with self._subscribed_topics_lock:
+            known_topic = bool(self._subscribed_topics.get(topic))
+            previous_qos = self._topic_qos(topic)
+            if not known_topic:
+                self.logger.info(f"subscribe_topic: Adding topic '{topic}'")
                 self._subscribed_topics[topic] = {}
-                # add subscription definition
-                self._add_subscription_definition(topic, source, source_type, callback, payload_type, bool_values, qos)
+            self._add_subscription_definition(topic, source, source_type, callback, payload_type, bool_values, qos)
+            topic_qos = self._topic_qos(topic)
 
-            # subscribe to topic
-            try:
-                result, mid = self._client.subscribe(topic, qos=qos)
-                self.logger.info(
-                    "subscribe_topic: mqtt module is subscribing to topic '{}' with qos={} at broker (result={}, mid={})".format(
-                        topic, qos, result, mid
-                    )
-                )
-            except Exception as e:
-                self.logger.critical(
-                    "subscribe_topic: mqtt module tried to subscribe to topic '{}' for callback {}, exception: {}".format(
-                        topic, callback, e
-                    )
-                )
-        else:
-            self.logger.info("subscribe_topic: A MQTT Subscription to topic '{}' already exists".format(topic))
-            with self._subscribed_topics_lock:
-                # add subscription definition
-                self._add_subscription_definition(topic, source, source_type, callback, payload_type, bool_values, qos)
-        return
+        if known_topic and topic_qos <= previous_qos:
+            self.logger.info(f"subscribe_topic: A MQTT Subscription to topic '{topic}' already exists")
+            return
+
+        try:
+            result, mid = self._client.subscribe(topic, qos=topic_qos)
+            self.logger.info(
+                f"subscribe_topic: mqtt module is subscribing to topic '{topic}' with qos={topic_qos} at broker (result={result}, mid={mid})"
+            )
+        except Exception as e:
+            self.logger.critical(
+                f"subscribe_topic: mqtt module tried to subscribe to topic '{topic}' for callback {callback}, exception: {e}"
+            )
 
     def unsubscribe_topic(self, source, topic):
         """
@@ -656,20 +655,15 @@ class Mqtt(Module):
 
     # ----------------------------------------------------------------------------------------
 
-    def _get_qos_forTopic(self, topic, item):
+    def _topic_qos(self, topic: str) -> int:
         """
-        Return the configured QoS for a topic/item as an integer
+        Return the QoS to subscribe a topic with; the caller holds ``self._subscribed_topics_lock``
 
-        :param item:      item to get the QoS for
-        :return:          Quality of Service (0..2)
+        :param topic: topic to get the QoS for
+        :return:      highest QoS (0..2) of the topic's subscribers, the default of the module if there are none
         """
-        # qos = self.get_iattr_value(item.conf, 'mqtt_qos')
-        # qos = item.get('qos', None)
-        # qos = self._subscribed_topics[topic]['qos']
-        qos = None
-        if qos is None:
-            qos = self.qos
-        return int(qos)
+        requested = [definition.get('qos') for definition in self._subscribed_topics.get(topic, {}).values()]
+        return max((int(self.qos if qos is None else qos) for qos in requested), default=int(self.qos))
 
     def _on_mqtt_log(self, client, userdata, level, buf):
         if str(buf).startswith('Caught exception'):
@@ -741,7 +735,9 @@ class Mqtt(Module):
 
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         """
-        Callback function called on connect
+        Callback function called when the broker has answered a connection request
+
+        :param reason_code: CONNACK code as integer, 0 if the connection is accepted
 
         An exception leaving this callback ends paho's network thread.
         """
@@ -752,6 +748,7 @@ class Mqtt(Module):
             else:
                 self.logger.info(f"Connection returned result '{str(reason_code)}' (userdata={userdata})")
             self._connected = True
+            self._refused_code = None
             if self._connect_failed:
                 self.logger.warning('MQTT broker has been reached')
                 self._connect_failed = False
@@ -768,8 +765,10 @@ class Mqtt(Module):
 
             # subscribe to topics to listen for items
             for topic in self._topics():
+                with self._subscribed_topics_lock:
+                    qos = self._topic_qos(topic)
                 try:
-                    self._client.subscribe(topic, qos=self._get_qos_forTopic(topic, None))
+                    self._client.subscribe(topic, qos=qos)
                 except ValueError as e:
                     self.logger.error(f"Unable to subscribe to topic '{topic}': {e}")
 
@@ -777,12 +776,17 @@ class Mqtt(Module):
 
             return
 
-        msg = f"Connection returned result '{reason_code}': {str(reason_code)} (client={client}, userdata={userdata}, self._client={self._client})"
-        if (self.paho_ver == 1 and reason_code == 5) or (self.paho_ver == 2 and reason_code == 'Not authorized'):
-            self.logger.error(msg)
-            self._disconnect_from_broker()
+        # paho keeps trying to connect, so only the first of equal refusals is logged above debug level
+        if reason_code == self._refused_code:
+            log = self.logger.debug
+        elif reason_code in (mqtt.CONNACK_REFUSED_BAD_USERNAME_PASSWORD, mqtt.CONNACK_REFUSED_NOT_AUTHORIZED):
+            log = self.logger.error
         else:
-            self.logger.warning(msg)
+            log = self.logger.warning
+        self._refused_code = reason_code
+        log(
+            f"MQTT broker refused the connection: {mqtt.connack_string(reason_code)} (code {reason_code}, user '{self.username}')"
+        )
 
     def _update_broker_ip(self, client):
         """
@@ -801,15 +805,16 @@ class Mqtt(Module):
     def _on_disconnect(self, client, userdata, reason_code, properties=None):
         """
         Callback function called on disconnect
+
+        :param reason_code: error code of the paho client as integer, 0 if the module has requested the disconnect
         """
         if reason_code == 0:
             self.logger.info(f'Disconnection was successful ({reason_code})')
-        elif reason_code == 'Unspecified error':
-            self.logger.warning(f"Disconnected from broker with error '{reason_code}'")
-            self._got_disconnected = True
+        elif self._refused_code is not None:
+            self.logger.debug(f'Refused connection has been closed ({reason_code})')
         else:
-            self.logger.notice(f"Disconnection returned result '{reason_code}'")
-        return
+            self.logger.warning(f'Disconnected from broker: {mqtt.error_string(reason_code)} (code {reason_code})')
+            self._got_disconnected = True
 
     # ---------------------------------------------------------------------------------
     # Following functions build the interface for other plugins which want to use MQTT

@@ -6,7 +6,6 @@ Connection handling of the mqtt module (modules/mqtt), with its real paho client
 import os
 import socket
 import sys
-import time
 import unittest
 from unittest import mock
 
@@ -109,7 +108,7 @@ class TestConnectHandling(BrokerTestCase):
     TOPIC = 'device/state'
 
     def test_connection_reset_right_after_connack(self):
-        ready = self.broker.reset_next_connection()
+        steps = self.broker.reset_next_connection()
         module = make_module(broker_host='localhost', broker_port=self.broker.port)
         module._subscribed_topics[self.TOPIC] = {}  # subscribed by the connect handling only
         module.start()
@@ -118,14 +117,23 @@ class TestConnectHandling(BrokerTestCase):
         assert log is not None
         errors = []
 
-        def delay_on_connack(client, userdata, level, buf):
-            if buf.startswith('Received CONNACK'):
-                time.sleep(0.3)  # the reset arrives before on_connect runs
+        def is_reset(client):
+            try:
+                client.socket().getpeername()
+            except OSError:
+                return True
+            return False
+
+        def reset_on_connack(client, userdata, level, buf):
+            if buf.startswith('Received CONNACK') and not steps.reset.is_set():
+                steps.reset.set()
+                if not wait_for(lambda: is_reset(client)):  # the reset arrives before on_connect runs
+                    errors.append('connection has not been reset')
             log(client, userdata, level, buf)
 
-        module._client.on_log = delay_on_connack
+        module._client.on_log = reset_on_connack
         with mock.patch('threading.excepthook', errors.append):
-            ready.set()
+            steps.answer.set()
 
             def subscribed_on_the_second_connection():
                 packets = [(kind, topic) for kind, topic, _ in list(self.broker.packets)]
@@ -134,6 +142,7 @@ class TestConnectHandling(BrokerTestCase):
 
             self.assertTrue(wait_for(subscribed_on_the_second_connection, timeout=8), errors)
 
+        self.assertEqual(errors, [])
         self.assertEqual(module.broker_ip, '127.0.0.1')
 
     def test_birth_topic_the_client_rejects(self):
@@ -153,6 +162,75 @@ class TestConnectHandling(BrokerTestCase):
 
         self.assertTrue(wait_for(lambda: self.TOPIC in self.broker.topics(SUBSCRIBE)))
         self.assertTrue(network_thread_alive(module))
+
+
+class TestRefusedConnection(BrokerTestCase):
+    NOT_AUTHORIZED = 5
+
+    def test_refusal_is_logged_once_and_the_module_keeps_trying(self):
+        self.broker.connack = self.NOT_AUTHORIZED
+        with self.assertLogs('tests.mqtt_broker', level='WARNING') as logs:
+            module = self.start_module()
+            self.assertTrue(wait_for(lambda: self.connects() >= 2))
+            self.broker.connack = 0
+            self.assertTrue(wait_for(lambda: module._connected, timeout=10))
+
+        self.assertEqual(['ERROR'], [record.levelname for record in logs.records])
+        self.assertIn('not authorised', logs.output[0])
+
+    def connects(self):
+        return [kind for kind, _, _ in list(self.broker.packets)].count(CONNECT)
+
+
+class TestLostConnection(BrokerTestCase):
+    def test_loss_and_reconnect_are_logged(self):
+        module = self.start_module()
+        self.assertTrue(wait_for(lambda: self.broker.topics(SUBSCRIBE)))
+        with self.assertLogs('tests.mqtt_broker', level='NOTICE') as logs:
+            self.broker.drop_connections()
+            self.assertTrue(wait_for(lambda: self.broker.messages().count(('test/will', b'online')) == 2))
+
+        self.assertEqual(['WARNING', 'NOTICE'], [record.levelname for record in logs.records])
+        self.assertIn('Disconnected from broker', logs.output[0])
+        self.assertIn('Reconnected to broker', logs.output[1])
+        self.assertTrue(module._connected)
+
+
+class TestQos(BrokerTestCase):
+    """A topic is subscribed with the highest QoS requested by its subscribers."""
+
+    TOPIC = 'device/state'
+
+    def _subscribed(self, *qos):
+        return wait_for(lambda: self.broker.subscribed_qos(self.TOPIC) == list(qos))
+
+    def _start(self):
+        module = self.start_module()
+        self.assertTrue(wait_for(lambda: self.broker.topics(SUBSCRIBE)))
+        return module
+
+    def test_requested_qos_is_used_again_after_a_reconnect(self):
+        module = self._start()
+        module.subscribe_topic('logic1', self.TOPIC, callback='logic1', qos=2)
+        module.subscribe_topic('logic2', self.TOPIC, callback='logic2')
+        self.assertTrue(self._subscribed(2))
+
+        self.broker.drop_connections()
+
+        self.assertTrue(self._subscribed(2, 2), self.broker.subscribed_qos(self.TOPIC))
+
+    def test_later_subscriber_raises_the_qos(self):
+        module = self._start()
+        module.subscribe_topic('logic1', self.TOPIC, callback='logic1')
+        module.subscribe_topic('logic2', self.TOPIC, callback='logic2', qos=1)
+
+        self.assertTrue(self._subscribed(0, 1), self.broker.subscribed_qos(self.TOPIC))
+
+    def test_invalid_qos_falls_back_to_the_default(self):
+        module = self._start()
+        module.subscribe_topic('logic1', self.TOPIC, callback='logic1', qos='high')
+
+        self.assertTrue(self._subscribed(0), self.broker.subscribed_qos(self.TOPIC))
 
 
 if __name__ == '__main__':
