@@ -139,6 +139,28 @@ class Protocol:
 
     # ---------------------------------
 
+    def item_acl(self, item) -> str:
+        """
+        Access level of an item for a visu
+
+        ``visu_acl`` takes precedence over ``acl``; items with neither follow the default acl.
+
+        :param item: item to check
+        :return: ``'rw'``, ``'ro'``, ``'deny'`` or another configured value, in lower case
+        """
+        return str(item.conf.get('visu_acl') or item.conf.get('acl') or self.sv_acl).lower()
+
+    def is_readable(self, item) -> bool:
+        """
+        Whether a visu may receive data of an item
+
+        :param item: item to check
+        :return: False for items with access level ``deny``
+        """
+        return self.item_acl(item) != 'deny'
+
+    # ---------------------------------
+
     def set_smartvisu_support(
         self,
         protocol_enabled=False,
@@ -222,12 +244,7 @@ class Protocol:
                         value = data['val']
                         item = self.items.return_item(path)
                         if item is not None:
-                            item_acl = item.conf.get('visu_acl', None)
-                            if item_acl is None or item_acl == '':
-                                item_acl = item.conf.get('acl', None)
-                            if item_acl is None:
-                                item_acl = self.sv_acl
-                            if item_acl == 'rw':
+                            if self.item_acl(item) == 'rw':
                                 item(value, self.sv_clients[client_addr]['sw'], client_ip)
                             else:
                                 self.logger.warning(
@@ -440,14 +457,8 @@ class Protocol:
                 )
                 continue
 
-            # get item visu acl
-            item_acl = item.conf.get('acl', None)
-            if item_acl is None:
-                item_acl = self.sv_acl
-
-            # if acl is deny, don't add item or property
-            if item_acl == 'deny':
-                # log deny to indicate feature, not bug?
+            if not self.is_readable(item):
+                self.logger.debug(f'Client {self.build_log_info(client_addr)} is denied to monitor item {path}')
                 continue
 
             newmonitor_items.append(path)
@@ -562,7 +573,11 @@ class Protocol:
 
         item = self.items.return_item(path)
         if item is not None:
-            if hasattr(item, 'series'):
+            if not self.is_readable(item):
+                self.logger.debug(f'Client {self.build_log_info(client_addr)} is denied the series of {path}')
+                # sid as the database plugin builds it: the visu matches the reply to its request by it
+                answer = {'cmd': 'series', 'sid': f'{path}|{series}|{start}|{end}|{count}', 'series': []}
+            elif hasattr(item, 'series'):
                 try:
                     # reply = item.series(series, start, end, count)
                     reply = await self.loop.run_in_executor(None, item.series, series, start, end, count)
@@ -688,6 +703,9 @@ class Protocol:
                     if (series['update'] < now) or self.sv_ser_upd_cycle > 0:
                         # self.logger.warning("update_series: {} - Processing sid={}, series={}".format(client_addr, sid, series))
                         item = self.items.return_item(series['params']['item'])
+                        if item is not None and not self.is_readable(item):
+                            remove.append(sid)
+                            continue
                         try:
                             reply = item.series(**series['params'])
                         except Exception as e:
@@ -1055,6 +1073,8 @@ class Protocol:
         :param dest: Destination for the change (usually None)
         :return:
         """
+        if not self.is_readable(item):
+            return
         item_data = (item.property.path, item(), caller, source)
         if self.janus_queue:
             # if queue has been created from the async side
