@@ -11,8 +11,8 @@ from lib.configdirs import resolve_config_etc, user_conf_dir
 from lib.shpypi import Shpypi
 
 
-class TestBackupConfigDirs(unittest.TestCase):
-    """create_backup()/restore_backup() find the user config where SmartHome reads it."""
+class _BackupTestCase(unittest.TestCase):
+    """A throwaway installation with its own var directory."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix='SHNG_backup.')
@@ -44,6 +44,10 @@ class TestBackupConfigDirs(unittest.TestCase):
         os.makedirs(restore_dir, exist_ok=True)
         os.rename(zip_path, os.path.join(restore_dir, 'b.zip'))
         lib.backup.restore_backup(self.base, self.base, **kwargs)
+
+
+class TestBackupConfigDirs(_BackupTestCase):
+    """create_backup()/restore_backup() find the user config where SmartHome reads it."""
 
     def test_config_below_etc_is_backed_up_by_default(self):
         self._write('etc', 'smarthome.yaml', text='default_language: de\n')
@@ -124,6 +128,36 @@ class TestConfigDirs(unittest.TestCase):
     def test_user_conf_dir(self):
         self.assertEqual(os.path.join('/c', 'etc'), user_conf_dir('/c', True))
         self.assertEqual('/c', user_conf_dir('/c', False))
+
+
+class TestFailedRestore(_BackupTestCase):
+    """A failed restore does not block the next one."""
+
+    def _upload(self, name, content=None):
+        restore_dir = os.path.join(self.base, 'var', 'restore')
+        os.makedirs(restore_dir, exist_ok=True)
+        path = os.path.join(restore_dir, name)
+        if content is None:
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr('etc/plugin.yaml', 'a: 1')
+        else:
+            with open(path, 'w') as f:
+                f.write(content)
+        return path
+
+    def test_next_upload_is_restored_after_a_corrupt_one(self):
+        self._write('etc', 'smarthome.yaml', text='default_language: de\n')
+        bad = self._upload('bad.zip', 'no zip file')
+
+        with self.assertLogs('lib.backup', 'ERROR'):
+            self.assertIsNone(lib.backup.restore_backup(self.base, self.base))
+
+        self.assertFalse(os.path.exists(bad))
+        self.assertTrue(os.path.exists(bad + '.failed'))
+        self._upload('good.zip')
+        self.assertIsNotNone(lib.backup.restore_backup(self.base, self.base))
+        with open(os.path.join(self.base, 'etc', 'plugin.yaml')) as f:
+            self.assertEqual('a: 1', f.read())
 
 
 if __name__ == '__main__':

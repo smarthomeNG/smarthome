@@ -374,17 +374,6 @@ def restore_backup(conf_base_dir, base_dir, config_etc=False):
     make_backup_directories(base_dir)
     restore_dir = os.path.join(get_var_dir(), 'restore')
 
-    etc_dir = os.path.join(conf_base_dir, DIR_ETC)
-    conf_dir = user_conf_dir(conf_base_dir, read_config_etc(conf_base_dir, config_etc))
-
-    items_dir = os.path.join(conf_dir, DIR_ITEMS)
-    logic_dir = os.path.join(conf_dir, DIR_LOGICS)
-    scenes_dir = os.path.join(conf_dir, DIR_SCENES)
-    structs_dir = os.path.join(conf_dir, DIR_STRUCTS)
-    uf_dir = os.path.join(conf_dir, DIR_UF)
-    priv_tools_dir = os.path.join(conf_dir, DIR_PRIV_TOOLS)
-    esphome_conf_dir = os.path.join(get_var_dir(), 'esphome', 'config')
-
     archive_file = ''
     for filename in os.listdir(restore_dir):
         if filename.endswith('.zip'):
@@ -406,13 +395,64 @@ def restore_backup(conf_base_dir, base_dir, config_etc=False):
     # TODO: as logger has no "notice" method, for the time being log as "info""
     logger.info(f'Restoring configuration from file {restorezip_filename}')
 
-    logger.info('Creating a backup of the current configuration before restoring configuration from zip-file')
-    create_backup(conf_base_dir, base_dir, True, True, config_etc=config_etc)
-    overwrite = True
+    try:
+        logger.info('Creating a backup of the current configuration before restoring configuration from zip-file')
+        create_backup(conf_base_dir, base_dir, True, True, config_etc=config_etc)
+        with zipfile.ZipFile(restorezip_filename, mode='r') as restorezip:
+            _restore_archive(restorezip, conf_base_dir, base_dir, config_etc)
+    except Exception:
+        logger.exception(f'Restore from {restorezip_filename} failed')
+        _set_aside(restorezip_filename, '.failed')
+        return None
 
-    # open existing zip file
-    restorezip = zipfile.ZipFile(restorezip_filename, mode='r')
-    # restorezip = zipfile.ZipFile(restorezip_filename, mode='r', compression=zipfile.ZIP_STORED)
+    logger.info('- marking zip-file as restored')
+    _set_aside(restorezip_filename, '.done')
+
+    # delete last backup timestamp
+    filename = os.path.join(backup_dir, 'last_backup')
+    try:
+        os.remove(filename)
+    except OSError:
+        pass
+
+    logger.info('Finished restore of configuration')
+    return restorezip_filename
+
+
+def _set_aside(filename, suffix):
+    """
+    Rename a zip file of the restore directory, so that the next restore does not find it.
+
+    :param filename: full pathname of the zip file
+    :param suffix: suffix telling why the file was set aside
+    """
+    try:
+        os.replace(filename, filename + suffix)
+    except OSError as e:
+        logger.error(f'Cannot rename {filename}, remove it before the next restore: {e}')
+
+
+def _restore_archive(restorezip, conf_base_dir, base_dir, config_etc):
+    """
+    Write the files of an open configuration backup to the installation.
+
+    :param restorezip: open zip file
+    :param conf_base_dir: basedir for configuration
+    :param base_dir: base directory, private plugins are restored below it
+    :param config_etc: True if --config_etc was given on the command line
+    """
+    etc_dir = os.path.join(conf_base_dir, DIR_ETC)
+    conf_dir = user_conf_dir(conf_base_dir, read_config_etc(conf_base_dir, config_etc))
+
+    items_dir = os.path.join(conf_dir, DIR_ITEMS)
+    logic_dir = os.path.join(conf_dir, DIR_LOGICS)
+    scenes_dir = os.path.join(conf_dir, DIR_SCENES)
+    structs_dir = os.path.join(conf_dir, DIR_STRUCTS)
+    uf_dir = os.path.join(conf_dir, DIR_UF)
+    priv_tools_dir = os.path.join(conf_dir, DIR_PRIV_TOOLS)
+    esphome_conf_dir = os.path.join(get_var_dir(), 'esphome', 'config')
+
+    overwrite = True
 
     # restore files to /etc
     restore_directory(restorezip, DIR_ETC, etc_dir, overwrite)
@@ -457,20 +497,6 @@ def restore_backup(conf_base_dir, base_dir, config_etc=False):
     restore_directory(restorezip, 'esphome_config', esphome_conf_dir, overwrite)
     esphome_common_dir = os.path.join(esphome_conf_dir, 'common')
     restore_directory(restorezip, 'esphome_config/common', esphome_common_dir, overwrite)
-
-    # mark zip-file as restored
-    logger.info('- marking zip-file as restored')
-    os.rename(restorezip_filename, restorezip_filename + '.done')
-
-    # delete last backup timestamp
-    filename = os.path.join(backup_dir, 'last_backup')
-    try:
-        os.remove(filename)
-    except OSError:
-        pass
-
-    logger.info('Finished restore of configuration')
-    return restorezip_filename
 
 
 def restore_file(restorezip, arc_dir, filename, dest_dir, overwrite=False):
