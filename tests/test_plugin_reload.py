@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from typing import Any
 
 from tests.mock.core import MockSmartHome
 
@@ -49,6 +50,21 @@ class TestGetPluginthreadEarlyOrder(unittest.TestCase):
             self.plugins.unload_plugin('earlytest'),
             'unload_plugin() must succeed for a startorder: early plugin loaded at runtime',
         )
+
+    def test_runtime_loaded_early_order_plugin_is_stopped_once_and_after_the_normal_plugins(self):
+        stopped = []
+        for name, conf in (
+            ('earlytest', {'class_path': 'tests.fixture_earlyorder_plugin', 'class_name': 'EarlyOrderPlugin'}),
+            ('normaltest', {'plugin_name': 'wol', 'class_path': 'tests.threaded_run_plugin'}),
+        ):
+            conf = {'class_name': 'ThreadedRunPlugin', **conf}
+            self.assertTrue(self.plugins.load_plugin(name, conf))
+            plugin: Any = self.plugins.return_plugin(name)
+            plugin.stop = lambda name=name: stopped.append(name)
+
+        self.plugins.stop()
+
+        self.assertEqual(['normaltest', 'earlytest'], stopped)
 
 
 class TestStartPlugin(unittest.TestCase):

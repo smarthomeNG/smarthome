@@ -108,6 +108,7 @@ class SmartPlugin(SmartObject, Utils):
         None  # plugin coro used when calling start_asyncio (to be able to used by a generic 'restart asyncio' method
     )
     _run_queue = None  # queue to send commends to the main-coro/plugin-coro
+    _asyncio_ready: threading.Event | None = None  # set when the run-queue accepts commands or the loop thread ended
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Add the pause item handling to ``run()``, ``parse_item()`` and ``update_item()`` of the subclass."""
@@ -212,6 +213,7 @@ class SmartPlugin(SmartObject, Utils):
         self._asyncio_state = 'unused'  # stored state of the asyncio use of the plugin
         self._used_plugin_coro = None  # plugin coro used when calling start_asyncio (to be able to used by a generic 'restart asyncio' method
         self._run_queue = None  # queue to send commends to the main-coro/plugin-coro
+        self._asyncio_ready = None  # set when the run-queue accepts commands or the loop thread ended
 
         # QA sentinel: only reachable if this __init__() actually ran, i.e. the
         # plugin's own __init__() correctly called super().__init__(). Checked
@@ -1378,7 +1380,8 @@ class SmartPlugin(SmartObject, Utils):
         The started asyncio thread sets up the asyncio environment and starts the eventloop.
         The given plugin_coro is added as the main task to the eventloop.
 
-        This routine is to be called from the plugin's run() method
+        This routine is to be called from the plugin's run() method. It returns when the eventloop accepts
+        coroutines and commands.
 
         :param plugin_coro: The asyncio coroutine which implements the async part of the plugin
         """
@@ -1397,6 +1400,7 @@ class SmartPlugin(SmartObject, Utils):
             return
 
         threadname = 'plugins.' + self.get_fullname() + '.asyncio'
+        ready = self._asyncio_ready = threading.Event()
         try:
             self.pluginThread = threading.Thread(
                 target=self._asyncio_loop_thread,
@@ -1408,6 +1412,8 @@ class SmartPlugin(SmartObject, Utils):
             self.pluginThread.start()
         except Exception as e:
             self.logger.error(f"Cannot start thread '{threadname}' - Error: {e}")
+            ready.set()
+        ready.wait()
 
     def stop_asyncio(self) -> None:
         """
@@ -1452,7 +1458,12 @@ class SmartPlugin(SmartObject, Utils):
         """
         self.logger.debug('_asyncio_loop_thread of plugin started')
 
-        asyncio.run(self._asyncio_main(plugin_coro))
+        ready = self._asyncio_ready
+        try:
+            asyncio.run(self._asyncio_main(plugin_coro))
+        finally:
+            if ready is not None:
+                ready.set()
 
     async def _asyncio_main(self, plugin_coro: Coroutine) -> None:
         """
@@ -1471,6 +1482,8 @@ class SmartPlugin(SmartObject, Utils):
         # Create the main task of the plugin and await it
         self.task = asyncio.create_task(plugin_coro, name='PluginTask')
         self._asyncio_state = 'running'
+        if self._asyncio_ready is not None:
+            self._asyncio_ready.set()
         try:
             await self.task
         except Exception as ex:
@@ -1577,8 +1590,12 @@ class SmartPlugin(SmartObject, Utils):
         """
         Put an entry to the run-queue (if implemented in the plugin_coro)
 
+        If the eventloop is just being started, this method waits until it accepts commands.
+
         :param command: command to be executed by the plugin_coro
         """
+        if self._asyncio_ready is not None:
+            self._asyncio_ready.wait()
         if self._asyncio_loop is not None:
             self.logger.info(f"Writing command '{command}' to run-queue")
             try:

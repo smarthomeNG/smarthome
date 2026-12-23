@@ -161,7 +161,8 @@ class Plugins:
         self._threads = self.threads_early + self._threads + self.threads_late
 
         # cleanup early/late startup
-        self.threads_early = self.threads_late = []
+        self.threads_early = []
+        self.threads_late = []
 
         logger.info('Load of plugins finished')
         del _conf  # clean up
@@ -288,7 +289,7 @@ class Plugins:
         :return: one warning per affected loaded instance
         """
         notices = []
-        for thread in self._threads + self.threads_early + self.threads_late:
+        for thread in self._all_threads():
             plugin = thread.plugin
             section = conf.get(thread.name)
             if section is None or plugin.get_instance_name():
@@ -420,11 +421,11 @@ class Plugins:
         duplicate = False
         for p in self._plugins:
             if p.get_instance_name() == instance:
-                for t in self._threads:
+                for t in self._all_threads():
                     if t.plugin == p:
                         if t.plugin.__class__.__name__ == classname:
                             duplicate = True
-                            prev_plugin = t._name
+                            prev_plugin = t.name
                             logger.warning(
                                 f"Plugin section '{plugin}' uses same class '{p.__class__.__name__}' and instance '{'default' if instance == '' else instance}' as plugin section '{prev_plugin}'"
                             )
@@ -1024,9 +1025,18 @@ class Plugins:
             dependencies.update(target for target in targets if target in candidates and target != name)
         return dependencies
 
+    def _all_threads(self) -> list['PluginWrapper']:
+        """
+        Return the threads of all loaded plugins in start order
+
+        ``threads_early`` and ``threads_late`` hold the plugins with that startorder that were loaded at runtime.
+        """
+        return self.threads_early + self._threads + self.threads_late
+
     def start(self):
+        """Start all loaded plugins, each in its own thread"""
         logger.info('Start plugins')
-        for plugin in self._threads:
+        for plugin in self._all_threads():
             instance = plugin.get_implementation().get_instance_name()
             if instance != '':
                 instance = ", instance '" + instance + "'"
@@ -1035,8 +1045,9 @@ class Plugins:
         logger.info('Start of plugins finished')
 
     def stop(self):
+        """Stop all loaded plugins in reverse start order"""
         logger.info('Stop plugins')
-        for plugin in list(reversed(self._threads)):
+        for plugin in reversed(self._all_threads()):
             instance = plugin.get_implementation().get_instance_name()
             if instance != '':
                 instance = ", instance '" + instance + "'"
@@ -1079,7 +1090,7 @@ class Plugins:
         :return: Thread object for the given plugin name
         :rtype: object
         """
-        for thread in self._threads + self.threads_early + self.threads_late:
+        for thread in self._all_threads():
             if thread.name == configname:
                 return thread
 
