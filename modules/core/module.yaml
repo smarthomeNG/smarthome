@@ -180,16 +180,16 @@ parameters:
         gui_type: yes_no
         default: True
         description:
-            de: "Konfigurationsverzeichnisse (items, logics, structs, scenes, functions) unterhalb von etc/ suchen. Vorhandene Verzeichnisse im Hauptverzeichnis werden beim Start automatisch dorthin verschoben. False verwendet die bis 1.12 übliche Struktur."
-            en: "Look for config directories (items, logics, structs, scenes, functions) below etc/. Existing directories in the base directory are moved there on startup. False keeps the layout used up to 1.12."
+            de: "Konfigurationsverzeichnisse (items, logics, structs, scenes, functions) unterhalb von etc/ suchen. Vorhandene Verzeichnisse im Hauptverzeichnis werden beim Start automatisch dorthin verschoben. False verwendet die bis 1.12 übliche Struktur (veraltet, entfällt mit 3.0)."
+            en: "Look for config directories (items, logics, structs, scenes, functions) below etc/. Existing directories in the base directory are moved there on startup. False keeps the layout used up to 1.12 (deprecated, to be removed in 3.0)."
 
     legacy_instances:
         type: bool
         gui_type: yes_no
         default: False
         description:
-            de: "True: Instanznamen aus dem 'instance'-Parameter in plugin.yaml verwenden (Verhalten bis 1.12). False: der Name des Abschnitts in plugin.yaml ist der Instanzname und das Item-Attribut instance wird vererbt"
-            en: "True: use instance names from the 'instance' parameter in plugin.yaml (behaviour up to 1.12). False: the name of the section in plugin.yaml is the instance name and the item attribute instance is inherited"
+            de: "True: Instanznamen aus dem 'instance'-Parameter in plugin.yaml verwenden (Verhalten bis 1.12; veraltet, entfällt mit 3.0). False: der Name des Abschnitts in plugin.yaml ist der Instanzname und das Item-Attribut instance wird vererbt"
+            en: "True: use instance names from the 'instance' parameter in plugin.yaml (behaviour up to 1.12; deprecated, to be removed in 3.0). False: the name of the section in plugin.yaml is the instance name and the item attribute instance is inherited"
 
     pip_command:
         live: True

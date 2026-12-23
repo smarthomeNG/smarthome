@@ -87,5 +87,38 @@ class TestCheckMigrateConfig(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.etc, 'items')))
 
 
+class TestWarnDeprecatedSettings(unittest.TestCase):
+    """SmartHome._warn_deprecated_settings() reports the settings that keep a behaviour of 1.12."""
+
+    def _warnings(self, config_etc: bool, legacy_instances: bool, conf_dir: str = lib.smarthome.BASE) -> list[str]:
+        sh = SimpleNamespace(
+            _config_etc=config_etc,
+            _legacy_instances=legacy_instances,
+            _extern_conf_dir=conf_dir,
+            _etc_dir=os.path.join(conf_dir, 'etc'),
+            _logger=logging.getLogger('test.deprecated'),
+        )
+        with self.assertLogs('test.deprecated', 'WARNING') as logs:
+            sh._logger.warning('end of setup')
+            lib.smarthome.SmartHome._warn_deprecated_settings(sh)
+        return logs.output[1:]
+
+    def test_defaults_are_not_reported(self):
+        self.assertEqual([], self._warnings(config_etc=True, legacy_instances=False))
+
+    def test_config_etc_false_is_reported(self):
+        (warning,) = self._warnings(config_etc=False, legacy_instances=False)
+        self.assertIn('config_etc: false', warning)
+        self.assertIn('moved there on the next start', warning)
+
+    def test_directories_of_an_external_config_dir_have_to_be_moved_by_hand(self):
+        (warning,) = self._warnings(config_etc=False, legacy_instances=False, conf_dir='/conf')
+        self.assertIn('Move them to /conf/etc', warning)
+
+    def test_legacy_instances_is_reported(self):
+        (warning,) = self._warnings(config_etc=True, legacy_instances=True)
+        self.assertIn('legacy_instances: true', warning)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

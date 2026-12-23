@@ -122,8 +122,8 @@ Verhalten übergangsweise beibehalten. Dazu in der ``etc/smarthome.yaml`` eintra
     legacy_instances: true     # Instanznamen aus 'instance:', keine Vererbung des Item-Attributs instance
 
 Die Einträge müssen **vor dem ersten Start** von SmartHomeNG v2.0 gesetzt sein: Ohne ``config_etc: false`` werden die
-Verzeichnisse beim ersten Start verschoben. Beide Schalter sind nur als Übergang gedacht. Alle anderen Änderungen
-gelten unabhängig davon.
+Verzeichnisse beim ersten Start verschoben. Beide Schalter sind nur als Übergang gedacht und entfallen mit
+SmartHomeNG v3.0. Alle anderen Änderungen gelten unabhängig davon.
 
 Plugins
 -------

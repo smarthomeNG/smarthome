@@ -113,7 +113,7 @@ SmartHomeNG. Beim Start verschiebt SmartHomeNG vorhandene Dateien aus diesen Ver
 Wenn dabei Fehler auftauchen (z.B. weil eine Datei im Zielordner bereits existiert), wird eine entsprechende Meldung ausgegeben, und da die
 Konfiguration möglicherweise nicht korrekt übernommen wurde, wird der Start abgebrochen.
 
-Mit ``config_etc: false`` in der ``etc/smarthome.yaml`` kann die bisherige Struktur vorübergehend weiter verwendet werden. Die Kommandozeilenoption
+Mit ``config_etc: false`` in der ``etc/smarthome.yaml`` kann die bisherige Struktur bis zum Release 3.0 weiter verwendet werden. Die Kommandozeilenoption
 ``-e`` bzw. ``--config_etc`` erzwingt die Struktur unterhalb von ``etc`` auch dann, wenn ``config_etc: false`` gesetzt ist.
 
 Dateien im Verzeichnis ``etc``

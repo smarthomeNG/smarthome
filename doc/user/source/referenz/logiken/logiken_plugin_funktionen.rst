@@ -43,7 +43,7 @@ Der Aufruf der Funktion ``groupwrite(ga, data, dpt)`` hätte folgenden Sytax:
 
 .. code-block:: python
 
-    sh.<plugin_konfiguration>.groupwrite(ga, data, dpt)
+    sh.plugins.<plugin_konfiguration>.groupwrite(ga, data, dpt)
 
 Wenn das knx Plugin in der Datei ``etc/plugin.yaml`` folgendermaßen konfiguriert ist:
 
@@ -58,6 +58,6 @@ der Pluginfunktion so:
 
 .. code-block:: python
 
-    sh.local_knxd.groupwrite('1/2/1', 123, 5)
+    sh.plugins.local_knxd.groupwrite('1/2/1', 123, 5)
 
 

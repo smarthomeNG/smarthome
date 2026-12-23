@@ -72,6 +72,21 @@ loaded with a logged warning and removed from the plugins repository with the mi
 that follows the first release shipping it in that state (e.g. defunct in 2.0, removed in 2.1), so users
 get one release to adjust their configuration.
 
+### Announced removals for 3.0
+
+Deprecated since 2.1. Remove these together in 3.0:
+
+- the plugin alias `sh.<section>`: `lib/pluginalias.py` with its uses in `SmartHome`, `lib/plugin.py` and
+  `tests/mock/core.py`; `sh.plugins.<section>` replaces it
+- `config_etc: false`: the parameter in `modules/core/module.yaml`, `lib/configdirs.py`, `SmartHome.check_migrate_config()`,
+  the option `-e` / `--config_etc` and the admin API endpoints `check_config_etc` and `enable_config_etc`
+- `legacy_instances: true`: the parameter in `modules/core/module.yaml`, the branches in `Plugins._get_instancename()`
+  and `lib/item/_internal/_instance.py`, `_find_legacy_instance_collision()` in `modules/admin/api_plugin.py`.
+  `instance: default` in `etc/plugin.yaml` stays
+- the logic group migrations: the takeover from `etc/admin.yaml` in `Logics._load_groups()` and the handling of
+  `_groups` sections in `etc/logic.yaml` (`lib/logic.py`, `modules/admin/api_logics.py`). The rest of
+  `Logics._cleanup_stale_group_refs()` stays
+
 Releases before 2.0.0 are not reclassified.
 
 ## Keeping the declaration, the tool and the code in sync

@@ -18,6 +18,7 @@ from lib.module import Modules
 import lib.utils
 import lib.vardir
 from lib.model.smartplugin import SmartPlugin
+from lib.pluginalias import PluginAliasMixin
 from lib.constants import YAML_FILE, DEFAULT_FILE, BASES, DIRS
 
 from tests.common import BASE
@@ -96,7 +97,7 @@ def reset_attribute_definitions():
     lib.metadata.all_prefixes_tuple = None
 
 
-class MockSmartHome:
+class MockSmartHome(PluginAliasMixin):
     cwd = os.getcwd()
     print(f'MockSmartHome: cwd={cwd}')
     print(f'MockSmartHome: __file__={__file__}')

@@ -179,7 +179,9 @@ class Logics:
         if '_groups' in logic_conf:
             del logic_conf['_groups']
             changed = True
-            logger.info("Logics._cleanup_stale_group_refs: removed legacy '_groups' section from logic.yaml")
+            logger.warning(
+                "DEPRECATED: removed the old '_groups' section from etc/logic.yaml. SmartHomeNG 3.0 will no longer do this"
+            )
 
         for logicname, sect in logic_conf.items():
             if not isinstance(sect, dict):
@@ -276,7 +278,10 @@ class Logics:
             logger.warning(f'Logics._load_groups: could not read admin.yaml during migration: {e}')
 
         shyaml.yaml_save_roundtrip(groups_filename, groups, create_backup=False)
-        logger.info(f'Logics._load_groups: migrated {len(groups)} group(s) to logic_groups.yaml')
+        logger.warning(
+            f'DEPRECATED: migrated {len(groups)} logic group(s) from etc/admin.yaml to etc/logic_groups.yaml. '
+            'SmartHomeNG 3.0 will no longer do this'
+        )
 
         # Retire admin.yaml so this migration path can never re-run.
         # os.replace() is atomic and overwrites an existing destination.

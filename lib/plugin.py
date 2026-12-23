@@ -70,6 +70,7 @@ from lib.direct_reference import unmet_url_requirements
 from lib.model.smartplugin import SmartPlugin
 from lib.constants import KEY_CLASS_NAME, KEY_CLASS_PATH, KEY_DEFAULT_INSTANCE, KEY_INSTANCE, YAML_FILE, DIR_PLUGINS
 from lib.metadata import Metadata
+from lib.pluginalias import add_plugin_alias, remove_plugin_alias
 
 logger = logging.getLogger(__name__)
 
@@ -700,12 +701,12 @@ class Plugins:
             del self._plugindict[key]
 
         configname = plugin.get_configname()
-        for owner in (self._sh, self):
-            if getattr(owner, configname, None) is plugin:
-                try:
-                    delattr(owner, configname)
-                except Exception as e:
-                    logger.warning(f'error on removing {configname} ref from {owner}: {e}')
+        remove_plugin_alias(self._sh, configname, plugin)
+        if getattr(self, configname, None) is plugin:
+            try:
+                delattr(self, configname)
+            except Exception as e:
+                logger.warning(f'error on removing {configname} ref from {self}: {e}')
 
     def unload_plugin(self, configname: str) -> bool:
         """
@@ -1288,11 +1289,7 @@ class PluginWrapper(threading.Thread):
         # set the initialization complete status for the wrapper instance
         self._init_complete = self.get_implementation()._init_complete
         if self.get_implementation()._init_complete:
-            # make the plugin a method/function of the main smarthome object
-            # might be deprecated some day, no warning yet
-            # new: don't overwrite items. If we run after initializing items, items might be hidden.
-            if not hasattr(smarthome, self.name):
-                setattr(smarthome, self.name, self.plugin)
+            add_plugin_alias(smarthome, self.name, self.plugin)
 
             # new: make the plugin a method/function of the main plugins object
             # don't overwrite existing names

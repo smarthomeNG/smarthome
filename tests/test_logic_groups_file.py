@@ -70,8 +70,10 @@ class TestLoadGroups(unittest.TestCase):
     def test_groups_of_admin_yaml_are_migrated(self):
         shyaml.yaml_save(self.etc('admin.yaml'), {'logics': {'groups': {'Mine': {'title': 'my logics'}}}})
 
-        groups = Logics._load_groups(self.logics)
+        with self.assertLogs('lib.logic', 'WARNING') as logs:
+            groups = Logics._load_groups(self.logics)
 
+        self.assertIn('3.0', logs.output[0])
         self.assertEqual(['Mine'], list(groups))
         self.assertFalse(os.path.exists(self.etc('admin.yaml')))
         self.assertTrue(os.path.isfile(self.etc('admin.yaml.bak')))

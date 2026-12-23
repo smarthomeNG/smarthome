@@ -76,6 +76,7 @@ import lib.logic
 import lib.module
 import lib.network
 import lib.plugin
+import lib.pluginalias
 import lib.scene
 import lib.scheduler
 import lib.utils
@@ -123,7 +124,7 @@ _sh_instance = None
 #####################################################################
 
 
-class SmartHome:
+class SmartHome(lib.pluginalias.PluginAliasMixin):
     """
     SmartHome ist the main class of SmartHomeNG. All other objects can be addressed relative to
     the main oject, which is an instance of this class. Mostly it is referred to as ``sh``, ``_sh`` or ``smarthome``.
@@ -250,7 +251,7 @@ class SmartHome:
                 err_files = []
 
                 if odir.exists() and odir.is_dir():
-                    print(f'Migrating {conf} dir {odir} to {ndir}...')
+                    print(f'Migrating {conf} dir {odir} to {ndir} (SmartHomeNG 3.0 will no longer do this)...')
                     ndir.mkdir(exist_ok=True)
 
                     # move files individually
@@ -292,6 +293,24 @@ class SmartHome:
                         shyaml.yaml_save_roundtrip(self.get_config_file(BASE_SH), conf, create_backup=True)
                 except Exception as e:
                     self._logger.warning(f'Unable to set config_etc in smarthome.yaml: {e}')
+
+    def _warn_deprecated_settings(self) -> None:
+        """Log a warning for each setting in etc/smarthome.yaml that keeps a behaviour to be removed in 3.0"""
+        if not self._config_etc:
+            if self._extern_conf_dir == BASE:
+                action = 'Remove the setting to have them moved there on the next start'
+            else:
+                action = f'Move them to {self._etc_dir} and remove the setting'
+            self._logger.warning(
+                "DEPRECATED: 'config_etc: false' in etc/smarthome.yaml will be ignored by SmartHomeNG 3.0, which only "
+                f'reads the directories items, logics, structs, scenes and functions below etc/. {action}'
+            )
+        if self._legacy_instances:
+            self._logger.warning(
+                "DEPRECATED: 'legacy_instances: true' in etc/smarthome.yaml will be ignored by SmartHomeNG 3.0, "
+                'plugin instances are then named after their section in etc/plugin.yaml. Remove the setting and run '
+                'tools/upgrade_check.py to adjust the items'
+            )
 
     def __init__(self, MODE, extern_conf_dir='', config_etc=False):
         """
@@ -444,6 +463,8 @@ class SmartHome:
         default_encoding = locale.getpreferredencoding()  # returns cp1252 on windows
         if default_encoding not in ['UTF8', 'UTF-8']:
             self._logger.warning(f'Encoding should be UTF8 but is instead {default_encoding}')
+
+        self._warn_deprecated_settings()
 
         if self._extern_conf_dir != BASE:
             self._logger.notice(f'Using config dir {self._extern_conf_dir}')
