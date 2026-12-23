@@ -68,27 +68,23 @@ MISSING_TEXT = 'Missing'
 
 
 def get_local_pluginlist(pluginsdirectory=None):
-    if pluginsdirectory is None:
-        plglist = os.listdir('.')
-    else:
-        plglist = os.listdir(pluginsdirectory)
+    """
+    Return the sorted names of the plugin directories.
 
-    for entry in plglist:
-        if os.path.isfile(entry):
-            plglist.remove(entry)
-    for entry in plglist:
-        if entry[0] in ['.', '_'] or entry == 'deprecated_plugins':
-            plglist.remove(entry)
-    for entry in plglist:
-        if entry[0] in ['.', '_']:
-            plglist.remove(entry)
-    for entry in plglist:
-        if entry.lower().endswith('.md') or entry.lower().endswith('.rst'):
-            plglist.remove(entry)
-    # for entry in plglist:
-    #    if entry[0] in ['.' ,'_']:
-    #        plglist.remove(entry)
-    return sorted(plglist)
+    Files, hidden and '_' prefixed entries, ``deprecated_plugins`` and doc files are left out.
+
+    :param pluginsdirectory: directory holding the plugins, defaults to the current directory
+    """
+    if pluginsdirectory is None:
+        pluginsdirectory = '.'
+    return sorted(
+        entry
+        for entry in os.listdir(pluginsdirectory)
+        if not entry.startswith(('.', '_'))
+        and entry != 'deprecated_plugins'
+        and not entry.lower().endswith(('.md', '.rst'))
+        and not os.path.isfile(os.path.join(pluginsdirectory, entry))
+    )
 
 
 #: base classes of plugins (SmartPlugin and its subclasses in lib/model)

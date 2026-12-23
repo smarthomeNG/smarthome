@@ -220,6 +220,19 @@ class TestModuleLevel(ApiTreeTestCase):
         self.assertEqual({key: self.tool.Level.MAJOR}, self.changes(old, {'lib/util.py': "TYPES = ['num']\n"}))
         self.assertEqual({}, self.changes(old, {'lib/util.py': "TYPES = ['str', 'num']\n"}))
 
+    def test_annotated_constants_are_tracked(self):
+        key = 'constant:lib/util:LIMIT'
+        old = {'lib/util.py': 'LIMIT: int = 5\n'}
+        self.assertEqual({key: self.tool.Level.MAJOR}, self.changes(old, {'lib/util.py': ''}))
+        self.assertEqual({key: self.tool.Level.REVIEW}, self.changes(old, {'lib/util.py': 'LIMIT: int = 6\n'}))
+
+    def test_annotating_a_constant_is_no_change(self):
+        self.assertEqual({}, self.changes({'lib/util.py': 'LIMIT = 5\n'}, {'lib/util.py': 'LIMIT: int = 5\n'}))
+
+    def test_annotation_without_value_is_no_constant(self):
+        snap = self.tool.snapshot(self.tree(**{'lib/util.py': 'LIMIT: int\n_HIDDEN: int = 1\n'}), self.surface)
+        self.assertEqual({}, snap)
+
     def test_only_upper_case_module_variables_are_constants(self):
         old = {'lib/util.py': 'logger = object()\nLIMIT = 1\n'}
         self.assertEqual({}, self.changes(old, {'lib/util.py': 'LIMIT = 1\n'}))

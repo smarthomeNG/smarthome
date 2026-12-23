@@ -253,8 +253,8 @@ def snapshot(root: Path, surface: Surface) -> Snapshot:
                 classes[(module, node.name)] = _ClassInfo(module, [ast.unparse(b) for b in node.bases], members)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_public(node.name):
                 snap[f'function:{module}:{node.name}'] = _signature(node)
-            elif isinstance(node, ast.Assign):
-                for target in node.targets:
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                     if isinstance(target, ast.Name) and _is_constant(target.id):
                         snap[f'constant:{module}:{target.id}'] = _literal(node.value)
     for key in classes:

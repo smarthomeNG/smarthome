@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 BASE = os.path.join(os.path.dirname(__file__), '..')
 TOOL_PATH = os.path.join(BASE, 'tools', 'plugin_metadata_checker.py')
@@ -36,6 +37,29 @@ class TestPluginTypes(unittest.TestCase):
         sections = {section[0] for section in tool.plugin_sections} - {tool.type_unclassified}
 
         self.assertEqual(set(PLUGIN_TYPES), sections)
+
+
+class TestLocalPluginList(unittest.TestCase):
+    """get_local_pluginlist() names the plugin directories only, wherever it is called from."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix='SHNG_plglist.')
+        self.addCleanup(self._tmp.cleanup)
+        self.root = self._tmp.name
+        for name in ('.git', '.github', '_pv_a', '_pv_b', '__pycache__', 'deprecated_plugins', 'alpha', 'beta'):
+            os.mkdir(os.path.join(self.root, name))
+        for name in ('README.md', 'conftest.py', 'notes.txt', 'pyproject.toml'):
+            with open(os.path.join(self.root, name), 'w'):
+                pass
+
+    def test_adjacent_entries_to_drop_are_all_dropped(self):
+        with unittest.mock.patch.object(tool.os, 'listdir', return_value=sorted(os.listdir(self.root))):
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(self.root)
+            self.assertEqual(['alpha', 'beta'], tool.get_local_pluginlist())
+
+    def test_files_are_dropped_from_another_directory(self):
+        self.assertEqual(['alpha', 'beta'], tool.get_local_pluginlist(self.root))
 
 
 class TestGetPluginType(unittest.TestCase):

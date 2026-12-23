@@ -325,6 +325,7 @@ def check_code(plg, quiet=False):
     mc.hints = 0
 
     code_filename = '__init__.py'
+    webif_filename = os.path.join('webif', '__init__.py')
     if not quiet:
         print()
         print(f"*** Checking python code of plugin '{plg}' (__init__.py, webif{os.sep}__init__.py):")
@@ -341,11 +342,10 @@ def check_code(plg, quiet=False):
             lines[lineno] = lines[lineno].rstrip()
 
         # read code file of the web interface
-        with open(code_filename) as f:
-            webif_lines = f.readlines()
-        # remove newlines from the end of each line
-        for lineno, line in enumerate(webif_lines):
-            webif_lines[lineno] = webif_lines[lineno].rstrip()
+        webif_lines = []
+        if os.path.isfile(webif_filename):
+            with open(webif_filename) as f:
+                webif_lines = [line.rstrip() for line in f]
 
         # TODO
         # - check if get_parameter() is used in __init__ -> Warning
@@ -354,7 +354,7 @@ def check_code(plg, quiet=False):
         # - is super().__init__() being called from __init__()?
         in_init_method = False
         init_found = False
-        for lineno, line in enumerate(webif_lines):
+        for lineno, line in enumerate(lines):
             if line.lstrip().startswith('def'):
                 if line.lstrip().startswith('def __init__(self'):
                     in_init_method = True
@@ -375,7 +375,7 @@ def check_code(plg, quiet=False):
                 mc.disp_error('__init__() method not found')
 
         # - is a stop() method defined?
-        for lineno, line in enumerate(webif_lines):
+        for lineno, line in enumerate(lines):
             if line.find('def stop(') > -1:
                 if line.find('#') == -1:
                     break
