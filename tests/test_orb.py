@@ -400,6 +400,15 @@ class TestMoon(unittest.TestCase):
         self.assertGreaterEqual(result, 0)
         self.assertLessEqual(result, 7)
 
+    def test_moon_phase_wraps_to_zero_before_new_moon(self):
+        # new moon on 2024-04-08 18:21 UTC
+        for hours, expected in ((-24, 0), (-1, 0), (1, 0), (-7 * 24, 6)):
+            with self.subTest(hours=hours):
+                now = datetime.datetime(2024, 4, 8, 18, 21, tzinfo=datetime.timezone.utc)
+                now += datetime.timedelta(hours=hours)
+                with mock.patch.object(self.moon.shtime, 'utcnow', return_value=now):
+                    self.assertEqual(self.moon.phase(), expected)
+
     def test_moon_light_returns_int_percent(self):
         # light() returns int 0-100 (% of lunar surface illuminated)
         result = self.moon.light()
@@ -709,6 +718,79 @@ class TestSkyfieldCachedMatchesUncached(unittest.TestCase):
         result = self.sun_cached.rise(dt=boundary)
         self.assertIsNotNone(result)
         self.assertEqual(result, self.sun.rise(dt=boundary))
+
+
+# ===========================================================================
+# Degree offset combined with minute offset
+# ===========================================================================
+
+
+class TestRiseSetOffsets(unittest.TestCase):
+    """rise()/set() return the next event, both offsets applied, that lies after the reference time."""
+
+    BACKEND = 'ephem'
+    MOFFS = (-180, -60, 0, 60, 180)
+
+    def setUp(self):
+        self.shtime = _make_shtime()
+        self.sun = Orb('sun', BERLIN_LON, BERLIN_LAT, BERLIN_ELEV, backend=self.BACKEND)
+
+    def _check(self, method, doff):
+        # every 90 minutes over two days, so both sides of each event and of midnight are covered
+        for step in range(32):
+            dt = _SPRING_EQUINOX + datetime.timedelta(minutes=90 * step)
+            for moff in self.MOFFS:
+                with self.subTest(method=method.__name__, doff=doff, moff=moff, dt=dt):
+                    result = method(doff, moff, dt=dt)
+                    self.assertGreater(result, dt)
+                    # events are a day apart, so the next one is never further away than this
+                    self.assertLess(result - dt, datetime.timedelta(hours=25))
+                    plain = method(doff, dt=dt - datetime.timedelta(minutes=moff))
+                    self.assertAlmostEqual(
+                        (result - plain).total_seconds(), moff * 60, delta=1, msg=f'{result} vs {plain}'
+                    )
+
+    def test_rise_below_horizon(self):
+        self._check(self.sun.rise, -6)
+
+    def test_set_below_horizon(self):
+        self._check(self.sun.set, -6)
+
+    def test_rise_above_horizon(self):
+        self._check(self.sun.rise, 6)
+
+    def test_set_above_horizon(self):
+        self._check(self.sun.set, 6)
+
+    def test_rise_and_set_without_degree_offset(self):
+        self._check(self.sun.rise, 0)
+        self._check(self.sun.set, 0)
+
+    def test_searching_from_a_result_yields_the_following_event(self):
+        for method in (self.sun.rise, self.sun.set):
+            for doff, moff in ((0, 0), (0, 60), (-6, -60), (-6, 60)):
+                with self.subTest(method=method.__name__, doff=doff, moff=moff):
+                    first = method(doff, moff, dt=_SPRING_EQUINOX)
+                    following = method(doff, moff, dt=first + datetime.timedelta(microseconds=1))
+                    self.assertAlmostEqual((following - first).total_seconds(), 86400, delta=300)
+
+    def test_twilight_without_sunrise_on_polar_circle(self):
+        # Tromso, 21.12.: the sun stays below the horizon but reaches civil twilight
+        sun = Orb('sun', TROMSO_LON, TROMSO_LAT, TROMSO_ELEV, backend=self.BACKEND)
+        for method in (sun.rise, sun.set):
+            result = method(-4, dt=_WINTER_SOLSTICE)
+            self.assertIsNotNone(result)
+            self.assertLess(result - _WINTER_SOLSTICE, datetime.timedelta(hours=24))
+
+
+@unittest.skipUnless(HAS_SKYFIELD, 'skyfield not installed')
+class TestRiseSetOffsetsSkyfield(TestRiseSetOffsets):
+    BACKEND = 'skyfield'
+
+
+@unittest.skipUnless(HAS_SKYFIELD, 'skyfield not installed')
+class TestRiseSetOffsetsSkyfieldCached(TestRiseSetOffsets):
+    BACKEND = 'skyfield-cached'
 
 
 if __name__ == '__main__':

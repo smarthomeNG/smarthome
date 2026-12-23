@@ -215,7 +215,7 @@ class _EphemBackend(_OrbBackend):
         cycle = 29.530588861
         last = ephem.previous_new_moon(observer.date)
         frac = (observer.date - last) / cycle
-        return int(round(frac * 8))
+        return round(frac * 8) % 8
 
 
 class _SkyfieldBackend(_OrbBackend):
@@ -273,6 +273,30 @@ class _SkyfieldBackend(_OrbBackend):
         # needs no live Shtime/smarthome instance and never falls back to the user's home dir
         return os.path.join(get_var_dir(), DIR_CACHE, 'skyfield-data')
 
+    # skyfield fails on a search window starting at a crossing, so rise/set searches begin earlier
+    SEARCH_LEAD = datetime.timedelta(hours=6)
+    # the same event computed twice differs by less than this
+    SAME_EVENT = datetime.timedelta(seconds=1)
+
+    def _find_crossings(self, search_fn, observer, orb, start, end, doff):
+        """
+        Search the horizon crossings between start and end.
+
+        :param search_fn: skyfield.almanac.find_risings or find_settings
+        :param observer: skyfield observer
+        :param orb: skyfield body
+        :param start: utc datetime, only crossings later than this are returned
+        :param end: utc datetime
+        :param doff: horizon in degrees
+        :return: sorted list of utc datetimes of real crossings
+        """
+        t0 = self._ts.from_datetime(start - self.SEARCH_LEAD)
+        t1 = self._ts.from_datetime(end)
+        times, events = search_fn(observer, orb, t0, t1, doff)
+        # events is False where the body merely transits without touching the horizon
+        found = (t.utc_datetime().replace(tzinfo=tzutc()) for t, real in zip(times, events) if real)
+        return sorted(t for t in found if t > start + self.SAME_EVENT)
+
     def _body(self, body):
         self._ensure_loaded()
         return self._planets[body]
@@ -326,26 +350,21 @@ class _SkyfieldBackend(_OrbBackend):
         # body's actual apparent disc, there is no "upper limb" mode to opt out of.
         observer = self._observer(lon, lat, elev)
         orb = self._body(body)
-        t0 = self._ts.from_datetime(date_utc)
-        t1 = self._ts.from_datetime(date_utc + datetime.timedelta(days=2))
-        times, events = skyfield_almanac.find_risings(observer, orb, t0, t1, doff)
-        for time, event in zip(times, events):
-            if event:
-                return time.utc_datetime().replace(tzinfo=tzutc())
-        # every candidate in the window was a "merely transits, doesn't touch
-        # the horizon" entry - midnight sun / polar night for this horizon.
+        end = date_utc + datetime.timedelta(days=2)
+        times = self._find_crossings(skyfield_almanac.find_risings, observer, orb, date_utc, end, doff)
+        if times:
+            return times[0]
+        # midnight sun / polar night for this horizon
         logger.notice(f'skyfield: {body} has no rise event for {date_utc} at this location; returning None')
         return None
 
     def next_setting(self, lon, lat, elev, body, date_utc, doff, center):
         observer = self._observer(lon, lat, elev)
         orb = self._body(body)
-        t0 = self._ts.from_datetime(date_utc)
-        t1 = self._ts.from_datetime(date_utc + datetime.timedelta(days=2))
-        times, events = skyfield_almanac.find_settings(observer, orb, t0, t1, doff)
-        for time, event in zip(times, events):
-            if event:
-                return time.utc_datetime().replace(tzinfo=tzutc())
+        end = date_utc + datetime.timedelta(days=2)
+        times = self._find_crossings(skyfield_almanac.find_settings, observer, orb, date_utc, end, doff)
+        if times:
+            return times[0]
         logger.notice(f'skyfield: {body} has no set event for {date_utc} at this location; returning None')
         return None
 
@@ -367,7 +386,7 @@ class _SkyfieldBackend(_OrbBackend):
         self._ensure_loaded()
         t = self._ts.from_datetime(date_utc)
         phase_angle = skyfield_almanac.moon_phase(self._planets, t).degrees
-        return int(round(phase_angle / 360 * 8))
+        return round(phase_angle / 360 * 8) % 8
 
 
 class _SkyfieldCachedBackend(_SkyfieldBackend):
@@ -427,13 +446,7 @@ class _SkyfieldCachedBackend(_SkyfieldBackend):
         observer = self._observer(lon, lat, elev)
         orb = self._body(body)
         end = start + datetime.timedelta(days=self.CACHE_HORIZON_DAYS)
-        t0 = self._ts.from_datetime(start)
-        t1 = self._ts.from_datetime(end)
-        times, events = search_fn(observer, orb, t0, t1, doff)
-        # only keep real horizon crossings - see the events-flag bug we found and
-        # fixed in _SkyfieldBackend.next_rising()/next_setting(); the original PoC's
-        # cached variants didn't filter on this at all.
-        entries = sorted(t.utc_datetime().replace(tzinfo=tzutc()) for t, real in zip(times, events) if real)
+        entries = self._find_crossings(search_fn, observer, orb, start, end, doff)
         return start, end, entries
 
     def _refill_transit(self, lon, lat, elev, body, doff, search_fn, start):
@@ -451,7 +464,7 @@ class _SkyfieldCachedBackend(_SkyfieldBackend):
         use_cached = cached is not None and len(cached[2]) <= self.MAX_CACHE_SIZE and cached[0] <= date_utc <= cached[1]
         if use_cached:
             _start, end, entries = cached
-            idx = bisect.bisect_right(entries, date_utc)
+            idx = bisect.bisect_right(entries, date_utc + self.SAME_EVENT)
             if idx < len(entries):
                 result = entries[idx]
             elif max_proximity_days is not None and (end - date_utc) >= datetime.timedelta(days=max_proximity_days):
@@ -466,7 +479,7 @@ class _SkyfieldCachedBackend(_SkyfieldBackend):
         if not use_cached:
             _start, end, entries = refill(date_utc)
             cache[doff] = (_start, end, entries)
-            idx = bisect.bisect_right(entries, date_utc)
+            idx = bisect.bisect_right(entries, date_utc + self.SAME_EVENT)
             result = entries[idx] if idx < len(entries) else None
         if (
             result is not None
@@ -674,15 +687,13 @@ class Orb:
             return self.unaware_datetime_to_utc(dt) - dateutil.relativedelta.relativedelta(minutes=moff)
         return self.aware_datetime_to_utc(dt) - dateutil.relativedelta.relativedelta(minutes=moff)
 
-    def _avoid_neverup(self, dt, date_utc, doff):
+    def _avoid_neverup(self, date_utc, doff):
         """
         When specifying an offset for e.g. a sunset or a sunrise it might well be that the
         offset is too high to be ever reached for a specific location and time
         Therefore this function will limit this offset and return it to the calling function
 
-        :param dt: starting point for calculation
-        :type dt: datetime
-        :param date_utc: a datetime with utc time
+        :param date_utc: start of the search as utc datetime
         :type date_utc: datetime
         :param doff: offset in degrees
         :type doff: float
@@ -691,23 +702,9 @@ class Orb:
         """
         originaldoff = doff
 
-        # Get times for noon and midnight
-        midnight = self.midnight(0, 0, dt=dt)
-        noon = self.noon(0, 0, dt=dt)
-
-        # If the altitudes are calculated from previous or next day, set the correct day for the observer query
-        noon = noon if noon >= date_utc else self.noon(0, 0, dt=date_utc + dateutil.relativedelta.relativedelta(days=1))
-        midnight = (
-            midnight
-            if midnight >= date_utc
-            else self.midnight(0, 0, dt=date_utc - dateutil.relativedelta.relativedelta(days=1))
-        )
-        # Get lowest and highest altitudes of the relevant day/night
-        max_altitude = (
-            self.pos(offset=None, degree=True, dt=midnight)[1]
-            if doff <= 0
-            else self.pos(offset=None, degree=True, dt=noon)[1]
-        )
+        # Get lowest (next antitransit) or highest (next transit) altitude of the relevant day/night
+        extreme = self.midnight(0, 0, dt=date_utc) if doff <= 0 else self.noon(0, 0, dt=date_utc)
+        max_altitude = self.pos(offset=None, degree=True, dt=extreme)[1]
 
         # Limit degree offset to the highest or lowest possible for the given date
         doff = (
@@ -739,7 +736,7 @@ class Orb:
 
         # attention: _avoid_neverup itself calls noon(), this might well get circular in some circumstances
         if not doff == 0:
-            doff = self._avoid_neverup(dt, date_utc, doff)
+            doff = self._avoid_neverup(date_utc, doff)
 
         next_transit = self._backend.next_transit(self.lon, self.lat, self.elev, self.orb, date_utc, doff)
         next_transit = next_transit + dateutil.relativedelta.relativedelta(minutes=moff)
@@ -765,7 +762,7 @@ class Orb:
 
         # attention: _avoid_neverup itself calls noon(), this might well get circular in some circumstances
         if not doff == 0:
-            doff = self._avoid_neverup(dt, date_utc, doff)
+            doff = self._avoid_neverup(date_utc, doff)
 
         next_antitransit = self._backend.next_antitransit(self.lon, self.lat, self.elev, self.orb, date_utc, doff)
         next_antitransit = next_antitransit + dateutil.relativedelta.relativedelta(minutes=moff)
@@ -780,31 +777,22 @@ class Orb:
         :param moff:    minutes offset from time of rise (either before or after)
         :param center:  if True then the centerpoint of either sun or moon will be considered to make the transit otherwise the upper limb will be considered
         :param dt:      start time for the search for a rise, if not given the current time will be used
-        :return: datetime of next rising in utc timezone, or None if the body does not rise during this circuit
+        :return: datetime of next rising including both offsets, later than dt, in utc timezone, or None if the body does not rise during this circuit
         """
         # _resolve_to_utc adds 2 seconds when dt is None, working around rise being 0.001s in the past
-        date_utc = self._resolve_to_utc(dt, 0)
+        date_utc = self._resolve_to_utc(dt, moff)
         logger.debug(f'rise for {self.orb} with doff={doff}, moff={moff}, dt={dt}, resolved date_utc={date_utc}')
 
         # attention: _avoid_neverup itself calls noon(), this might well get circular in some circumstances
         if not doff == 0:
-            doff = self._avoid_neverup(dt, date_utc, doff)
+            doff = self._avoid_neverup(date_utc, doff)
 
         next_rising = self._backend.next_rising(self.lon, self.lat, self.elev, self.orb, date_utc, doff, center)
         if next_rising is None:
             return None
-        if not doff == 0:
-            next_real_rising = self._backend.next_rising(self.lon, self.lat, self.elev, self.orb, date_utc, 0, center)
-            if next_real_rising is None:
-                return None
-        else:
-            next_real_rising = next_rising
 
         next_rising = next_rising + dateutil.relativedelta.relativedelta(minutes=moff)
         next_rising = next_rising.replace(tzinfo=tzutc())
-        if doff < 0 and next_rising > next_real_rising:
-            logger.debug(f'adjusted next_rising {next_rising} to previous day as it is later than {next_real_rising}')
-            next_rising -= datetime.timedelta(days=1)
         logger.debug(
             f'next_rising for {self.orb} with doff={doff}, moff={moff}, center={center}, dt={dt} will be {next_rising}'
         )
@@ -817,33 +805,22 @@ class Orb:
         :param moff:    minutes offset from time of setting (either before or after)
         :param center:  if True then the centerpoint of either sun or moon will be considered to make the transit otherwise the upper limb will be considered
         :param dt:      start time for the search for a setting, if not given the current time will be used
-        :return: datetime of next setting in utc timezone, or None if the body does not set during this circuit
+        :return: datetime of next setting including both offsets, later than dt, in utc timezone, or None if the body does not set during this circuit
         """
         # _resolve_to_utc adds 2 seconds when dt is None, working around set being 0.001s in the past
-        date_utc = self._resolve_to_utc(dt, 0)
+        date_utc = self._resolve_to_utc(dt, moff)
         logger.debug(f'set for {self.orb} with doff={doff}, moff={moff}, dt={dt}, resolved date_utc={date_utc}')
 
-        # avoid NeverUp error
+        # attention: _avoid_neverup itself calls noon(), this might well get circular in some circumstances
         if not doff == 0:
-            doff = self._avoid_neverup(dt, date_utc, doff)
+            doff = self._avoid_neverup(date_utc, doff)
 
         next_setting = self._backend.next_setting(self.lon, self.lat, self.elev, self.orb, date_utc, doff, center)
         if next_setting is None:
             return None
-        if not doff == 0:
-            next_real_setting = self._backend.next_setting(self.lon, self.lat, self.elev, self.orb, date_utc, 0, center)
-            if next_real_setting is None:
-                return None
-        else:
-            next_real_setting = next_setting
 
         next_setting = next_setting + dateutil.relativedelta.relativedelta(minutes=moff)
         next_setting = next_setting.replace(tzinfo=tzutc())
-        if doff < 0 and next_setting < next_real_setting:
-            logger.debug(
-                f'adjusted next_setting {next_setting} to next day as it is earlier than actual sunset at {next_real_setting}'
-            )
-            next_setting += datetime.timedelta(days=1)
         logger.debug(
             f'next_setting for {self.orb} with doff={doff}, moff={moff}, center={center}, dt={dt} will be {next_setting}'
         )

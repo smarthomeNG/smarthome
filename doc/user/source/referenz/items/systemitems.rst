@@ -38,7 +38,7 @@ Mondlicht / -stand
 
     env.location.moonrise               # Mondaufgang
     env.location.moonset                # Monduntergang
-    env.location.moonphase              # Mondphase von 0 - 8
+    env.location.moonphase              # Mondphase von 0 - 7
     env.location.moonlight              # Stärke des Mondlichts in %
 
 Sonnenaufgang / Sonnenstand
