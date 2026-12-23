@@ -341,7 +341,9 @@ class RESTResource:
 
     @cherrypy.expose
     def index(self, *vpath, **params):
-        self.logger.info(f'RESTResource.index for class {self.__class__.__name__} - *vpath={vpath}, **params={params}')
+        self.logger.info(
+            f'RESTResource.index for class {self.__class__.__name__} - *vpath={vpath}, params={list(params)}'
+        )
         self.set_response_headers()
         return self.default(*vpath, **params)
 
@@ -502,7 +504,7 @@ class RESTResource:
 
     @cherrypy.expose
     def default(self, *vpath, **params):
-        self.logger.info(f'RESTResource.default: *vpath={vpath}, **params={params} {type(vpath)=}')
+        self.logger.info(f'RESTResource.default: *vpath={vpath}, params={list(params)}')
         try:
             self.set_response_headers(*vpath)
         except Exception as ex:
@@ -513,7 +515,6 @@ class RESTResource:
 
             return self.REST_dispatch(True, resource, **params)
             # return list(**params)
-        self.logger.info(f"RESTResource.default: vpath = '{list(vpath)}',  params = '{dict(**params)}'")
         # Make a copy of vpath in a list
         vpath = list(vpath)
         atom = vpath.pop(0)

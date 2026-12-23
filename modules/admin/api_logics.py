@@ -36,7 +36,7 @@ from lib.plugin import Plugins
 from lib.scheduler import Scheduler
 from lib.constants import DIR_ETC, DIR_LOGICS, DIR_TPL, BASE_LOGIC, BASE_LOGIC_GROUPS
 
-from .rest import ApiDoc, ApiParam, RESTResource
+from .rest import ApiDoc, ApiParam, RESTResource, contained_path
 
 
 class LogicsController(RESTResource):
@@ -79,7 +79,7 @@ class LogicsController(RESTResource):
             # return 'Bad request'
             raise cherrypy.HTTPError(status=411)
         rawbody = cherrypy.request.body.read(int(cl))
-        self.logger.debug('ServicesController(): get_body(): rawbody = {}'.format(rawbody))
+        self.logger.debug(f'{self.__class__.__name__}.get_body(): {len(rawbody)} bytes')
         try:
             if text:
                 params = rawbody.decode('utf-8')
@@ -197,7 +197,7 @@ class LogicsController(RESTResource):
         _config = {}
         _config.update(self.logics._read_logics(self.logics._get_logic_conf_basename(), self.logics.get_logics_dir()))
 
-        self.logger.info("logic_findnew: _config = '{}'".format(_config))
+        self.logger.info(f'logic_findnew: configured logics = {list(_config)}')
         newlogics = []
         for configlogic in _config:
             if configlogic != '_groups':
@@ -403,7 +403,7 @@ class LogicsController(RESTResource):
             )
             logic_conf['watch_item'] = [logic_conf['watch_item']]
 
-        self.logger.info("get_logic: logicname = '{}', logic_conf = '{}'".format(logicname, logic_conf))
+        self.logger.info(f"get_logic: logicname = '{logicname}', parameters = {list(logic_conf)}")
 
         mylogic = self.fill_logicdict(logicname)
         if mylogic.get('name', None) is not None:
@@ -422,7 +422,7 @@ class LogicsController(RESTResource):
     #
     def logic_create_codefile(self, filename, logics_code, overwrite=False):
 
-        pathname = self.logics.get_logics_dir() + filename
+        pathname = contained_path(self.logics.get_logics_dir(), filename)
         if not overwrite:
             if os.path.isfile(pathname):
                 return False
@@ -532,7 +532,7 @@ class LogicsController(RESTResource):
                 )
                 return json.dumps({'result': 'error', 'description': 'Logic name {} is already used'.format(logicname)})
             else:
-                if not os.path.isfile(os.path.join(self._sh.get_config_dir(DIR_LOGICS), filename)):
+                if not os.path.isfile(contained_path(self._sh.get_config_dir(DIR_LOGICS), filename)):
                     # create new logic code file, if none is found
                     logics_code = self.get_logic_template(filename)
                     if not self.logic_create_codefile(filename, logics_code):
@@ -605,7 +605,7 @@ class LogicsController(RESTResource):
                     )
                 # Rename the .py file on disk
                 old_path = os.path.join(self.logics.get_logics_dir(), old_py_filename)
-                new_path = os.path.join(self.logics.get_logics_dir(), target_py_filename)
+                new_path = contained_path(self.logics.get_logics_dir(), target_py_filename)
                 try:
                     os.rename(old_path, new_path)
                     self.logger.info(
@@ -670,14 +670,14 @@ class LogicsController(RESTResource):
 
     def save_logic_parameters(self, logicname, params):
         # params = self.get_body()
-        self.logger.info(f'LogicsController.save_logic_parameters: logic = {logicname}, params = {params}')
+        self.logger.info(f'LogicsController.save_logic_parameters: logic = {logicname}, params = {list(params)}')
 
         logic_conf = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_LOGIC), raise_on_error=True)
         sect = logic_conf.get(logicname)
         if sect is None:
             response = {'result': 'error', 'description': "Configuration section '{}' does not exist".format(logicname)}
         else:
-            self.logger.info(f'LogicsController.save_logic_parameters: logic = {logicname}, alte params = {dict(sect)}')
+            self.logger.info(f'LogicsController.save_logic_parameters: logic = {logicname}, alte params = {list(sect)}')
             for param, value in params.items():
                 if param == 'group':
                     param = 'logic_groupname'
@@ -692,7 +692,7 @@ class LogicsController(RESTResource):
                 if value is None:
                     sect.pop(param, None)
                 else:
-                    self.logger.info(f'- param = {param}, value = {value}, type(value) = {Utils.get_type(value)}')
+                    self.logger.info(f'- param = {param}, type(value) = {Utils.get_type(value)}')
                     if (Utils.get_type(value) == 'str') and (value == ''):
                         sect.pop(param, None)
                     elif (Utils.get_type(value) == 'list') and (value == []):
@@ -703,7 +703,7 @@ class LogicsController(RESTResource):
                         sect[param] = value
 
             self.logger.info(
-                'LogicsController.save_logic_parameters: logic = {}, neue params = {}'.format(logicname, dict(sect))
+                'LogicsController.save_logic_parameters: logic = {}, neue params = {}'.format(logicname, list(sect))
             )
 
             shyaml.yaml_save_roundtrip(self._sh.get_config_file(BASE_LOGIC), logic_conf, False)
@@ -764,7 +764,9 @@ class LogicsController(RESTResource):
         Handle PUT requests for logics API
         """
         params = self.get_body()
-        self.logger.info(f"LogicsController.update(logic-/groupname='{name}', action='{action}'), , params={params} ")
+        self.logger.info(
+            f"LogicsController.update(logic-/groupname='{name}', action='{action}'), params={list(params or {})}"
+        )
 
         if self.plugins is None:
             self.plugins = Plugins.get_instance()
@@ -779,11 +781,11 @@ class LogicsController(RESTResource):
             if action == 'saveparameters':
                 return self.save_logic_parameters(name, params)
             elif action == 'savegroup':
-                self.logger.info(f'LogicsController.update: group={name}, action={action}, params={params}')
+                self.logger.info(f'LogicsController.update: group={name}, action={action}')
                 return self.save_group(name, params)
                 # return json.dumps({'result': 'Error', 'description': f"Saving of groups is not yet implemented. Group '{name}' was not saved"})
             elif action == 'deletegroup':
-                self.logger.info(f'LogicsController.update: group={name}, action={action}, params={params}')
+                self.logger.info(f'LogicsController.update: group={name}, action={action}')
                 return self.delete_group(name, params)
             else:
                 self.logger.info(

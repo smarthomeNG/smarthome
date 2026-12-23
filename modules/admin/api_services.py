@@ -29,7 +29,7 @@ import cherrypy
 
 from lib.item import Items
 from lib.utils import Utils
-from .rest import ApiDoc, ApiParam, RESTResource
+from .rest import ApiDoc, ApiParam, RESTResource, contained_path
 
 import bin.shngversion
 from lib.item_conversion import convert_yaml as convert_yaml
@@ -58,12 +58,11 @@ class ServicesController(RESTResource):
         self.etc_dir = self._sh.get_config_dir(DIR_ETC)  # not used?
         self.modules_dir = self._sh.get_config_dir(DIR_ETC)  # not used?
 
-    def get_body(self, text=False, log_body=True):
+    def get_body(self, text=False):
         """
         Get content body of received request header
 
         :param text: return the body as text instead of parsed JSON
-        :param log_body: log the raw body at DEBUG (off for bodies containing secrets)
         :return: body, None if it cannot be decoded
         """
         cl = cherrypy.request.headers.get('Content-Length', 0)
@@ -72,8 +71,7 @@ class ServicesController(RESTResource):
             # return 'Bad request'
             raise cherrypy.HTTPError(status=411)
         rawbody = cherrypy.request.body.read(int(cl))
-        if log_body:
-            self.logger.debug('ServicesController(): get_body(): rawbody = {}'.format(rawbody))
+        self.logger.debug(f'{self.__class__.__name__}.get_body(): {len(rawbody)} bytes')
         try:
             if text:
                 params = rawbody.decode('utf-8')
@@ -179,8 +177,6 @@ class ServicesController(RESTResource):
             self.items = Items.get_instance()
             struct_dict = self.items.structs._struct_definitions
             shconfig.search_for_struct_in_items(ydata, struct_dict, config)
-            self.logger.info('ydata = {}'.format(ydata))
-            self.logger.info('config = {}'.format(config))
 
             # return data structure converted back to yaml format
             check_result = convert_yaml(config).replace('\n\n', '\n')
@@ -200,7 +196,6 @@ class ServicesController(RESTResource):
         if params is None:
             self.logger.warning('ServicesController(): evalcheck(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.info('ServicesController(): evalcheck(): {}'.format(params))
 
         expanded_code, eval_result = self.eval_syntax_checker(params['expression'], params['relative_to'])
         result_type = str(type(eval_result))
@@ -223,7 +218,7 @@ class ServicesController(RESTResource):
 
         :return: JSON with 'hash'
         """
-        password = self.get_body(text=True, log_body=False)
+        password = self.get_body(text=True)
         if not password:
             raise cherrypy.HTTPError(status=400)
         return json.dumps({'hash': Utils.hash_password(password)})
@@ -246,7 +241,7 @@ class ServicesController(RESTResource):
 
         :return: JSON with 'match' (bool)
         """
-        params = self.get_body(text=False, log_body=False)
+        params = self.get_body(text=False)
         if not isinstance(params, dict):
             raise cherrypy.HTTPError(status=400)
         match = Utils.check_hashed_password(params.get('password', ''), params.get('hash', ''))
@@ -265,7 +260,6 @@ class ServicesController(RESTResource):
         if params is None:
             self.logger.warning('ServicesController(): yamlcheck(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.info("ServicesController(): yamlcheck(): '{}'".format(params))
 
         return self.yaml_syntax_checker(params)
 
@@ -282,7 +276,6 @@ class ServicesController(RESTResource):
         if params is None:
             self.logger.warning('ServicesController(): yamlconvert(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.info("ServicesController(): yamlconvert(): '{}'".format(params))
 
         return self.conf_yaml_converter(params)
 
@@ -326,7 +319,11 @@ class ServicesController(RESTResource):
     # cache_file_delete.html?filename="+filename
     def cachefile_delete(self, filename=''):
         """
-        deletes a file from cache
+        Delete files from the cache
+
+        :param filename: name of a cache file, or a JSON list of names
+        :return: JSON with 'result'
+        :raises cherrypy.HTTPError: 400 if a name leads outside the cache directory; no file is deleted then
         """
         self.logger.info("cachefile_delete: filename '{}'".format(filename))
         if filename[0] == '[':
@@ -334,13 +331,12 @@ class ServicesController(RESTResource):
         else:
             filenames = [filename]
         response = {'result': 'error', 'description': "cache file '" + filename + "' not found"}
-        for filename in filenames:
-            if len(filename) > 0:
-                file_path = os.path.join(self._sh.get_vardir(), 'cache', filename)
-                if os.path.isfile(file_path):
-                    self.logger.info("cachefile_delete: cachefile '{}' deleted".format(file_path))
-                    os.remove(file_path)
-                    response = {'result': 'ok'}
+        cache_dir = os.path.join(self._sh.get_vardir(), 'cache')
+        for file_path in [contained_path(cache_dir, name) for name in filenames]:
+            if os.path.isfile(file_path):
+                self.logger.info("cachefile_delete: cachefile '{}' deleted".format(file_path))
+                os.remove(file_path)
+                response = {'result': 'ok'}
 
         return json.dumps(response)
 

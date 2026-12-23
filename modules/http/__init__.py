@@ -108,7 +108,8 @@ class Http(Module):
         self.logger = logging.getLogger(__name__)
         self._sh = sh
         self.logger.debug('Initializing...')
-        self.logger.debug("Parameters = '{}'".format(str(dict(self._parameters))))
+        logged_parameters = {name: value for name, value in self._parameters.items() if 'password' not in name}
+        self.logger.debug(f"Parameters = '{logged_parameters}'")
 
         # ================================================================================
         # Checking and converting parameters

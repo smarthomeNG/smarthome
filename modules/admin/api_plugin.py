@@ -89,7 +89,7 @@ class PluginController(RESTResource):
             # return 'Bad request'
             raise cherrypy.HTTPError(status=411)
         rawbody = cherrypy.request.body.read(int(cl))
-        self.logger.debug('PluginController(): ___(): rawbody = {}'.format(rawbody))
+        self.logger.debug(f'PluginController.get_body(): {len(rawbody)} bytes')
         try:
             params = json.loads(rawbody.decode('utf-8'))
         except Exception as e:
@@ -184,7 +184,7 @@ class PluginController(RESTResource):
         if params is None:
             self.logger.warning("PluginController(): add(): section '{}': Bad, add request".format(id))
             raise cherrypy.HTTPError(status=411)
-        self.logger.info("PluginController(): add(): section '{}' = {}".format(id, params))
+        self.logger.info(f"PluginController.add(): section '{id}', parameters {list(params.get('config', {}))}")
 
         config_filename = self.get_config_filename()
 
@@ -345,7 +345,7 @@ class PluginController(RESTResource):
             if params is None:
                 self.logger.warning("PluginController.update(): section '{}': Bad, add request".format(id))
                 raise cherrypy.HTTPError(status=411)
-            self.logger.info("PluginController.update(): section '{}' = {}".format(id, params))
+            self.logger.info(f"PluginController.update(): section '{id}', parameters {list(params.get('config', {}))}")
 
             config_filename = self.get_config_filename()
 
@@ -356,7 +356,6 @@ class PluginController(RESTResource):
             if sect is None:
                 response = {'result': 'error', 'description': "Configuration section '{}' does not exist".format(id)}
             else:
-                self.logger.debug('update: params = {}'.format(params))
                 if params.get('config', {}).get('plugin_enabled', None):
                     del params['config']['plugin_enabled']
                 plugin_conf[id] = section_to_save(params.get('config', {}))

@@ -35,7 +35,7 @@ from lib.item.items import ItemOperationBusyError
 from lib.utils import Utils
 
 import jwt
-from .rest import ApiDoc, ApiParam, RESTResource
+from .rest import ApiDoc, ApiParam, RESTResource, contained_path
 from .itemdata import ItemData
 
 
@@ -116,6 +116,17 @@ class ItemsController(RESTResource, ItemData):
             params=[ApiParam(name='itemPath', location='path', required=True)],
         ),
     ]
+
+    def _target_filename(self, data: dict) -> str | None:
+        """
+        Return the optional ``filename`` of a request body: the item file, without extension, to write to.
+
+        :raises cherrypy.HTTPError: 400 if it leads outside the items directory
+        """
+        filename = data.get('filename')
+        if filename:
+            contained_path(self._sh._items_dir, filename)
+        return filename
 
     def _core_item_attributes(self):
         """
@@ -259,12 +270,12 @@ class ItemsController(RESTResource, ItemData):
             data = json.loads(body)
             config = data.get('config')
             persist = data.get('persist', True)
-            filename = data.get('filename')
+            filename = self._target_filename(data)
             create_missing_parents = data.get('create_missing_parents', False)
         except (json.JSONDecodeError, AttributeError, TypeError):
             raise cherrypy.HTTPError(400, 'Invalid JSON body — expected {"config": ...}')
 
-        self.logger.info(f'ItemsController POST /api/items/{id}: config={config!r}')
+        self.logger.info(f'ItemsController POST /api/items/{id}')
 
         try:
             item = self.items.create_item(
@@ -332,7 +343,7 @@ class ItemsController(RESTResource, ItemData):
         except (json.JSONDecodeError, AttributeError, TypeError):
             raise cherrypy.HTTPError(400, 'Invalid JSON body — expected {"config": ...}')
 
-        self.logger.info(f'ItemsController PATCH /api/items/{id}: config={config!r}')
+        self.logger.info(f'ItemsController PATCH /api/items/{id}')
 
         try:
             self.items.edit_item(item, config)
@@ -583,7 +594,7 @@ class ItemsController(RESTResource, ItemData):
         try:
             data = json.loads(body)
             new_path = data.get('new_path')
-            filename = data.get('filename')
+            filename = self._target_filename(data)
         except (json.JSONDecodeError, AttributeError, TypeError):
             raise cherrypy.HTTPError(400, 'Invalid JSON body — expected {"new_path": ...}')
 
@@ -653,7 +664,7 @@ class ItemsController(RESTResource, ItemData):
         try:
             data = json.loads(body)
             new_path = data.get('new_path')
-            filename = data.get('filename')
+            filename = self._target_filename(data)
             create_missing_parents = data.get('create_missing_parents', False)
             include_children = data.get('include_children', True)
         except (json.JSONDecodeError, AttributeError, TypeError):

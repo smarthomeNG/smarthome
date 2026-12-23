@@ -7,6 +7,7 @@ Coverage: while the built-in debug logging (``smarthome.py -d``) is active, the 
 logging.yaml is written but not applied, and the response says so.
 """
 
+import copy
 import json
 import os
 import sys
@@ -32,7 +33,8 @@ class TestSaveLoggingConfigInDebugMode(unittest.TestCase):
         with open(self.logging_yaml, 'w', encoding='utf-8') as f:
             f.write('old: content\n')
 
-        self.sh = MockSmartHome()
+        # the shared Logs instance keeps the first MockSmartHome of the test run
+        self.sh = copy.copy(MockSmartHome())
         self.sh._extern_conf_dir = self.tmpdir.name
         self.sh._structs_dir = self.tmpdir.name
         self.sh._items_dir = self.tmpdir.name

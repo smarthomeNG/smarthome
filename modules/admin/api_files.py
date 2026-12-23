@@ -87,7 +87,7 @@ class FilesController(RESTResource):
             # return 'Bad request'
             raise cherrypy.HTTPError(status=411)
         rawbody = cherrypy.request.body.read(int(cl))
-        self.logger.debug('ServicesController(): get_body(): rawbody = {}'.format(rawbody))
+        self.logger.debug(f'{self.__class__.__name__}.get_body(): {len(rawbody)} bytes')
         try:
             if binary:
                 wrk = rawbody.decode('ascii').split(',')
@@ -95,7 +95,7 @@ class FilesController(RESTResource):
                 if datatype[1] == 'base64':
                     params = base64.b64decode(wrk[1])
                 else:
-                    self.logger.error('ServicesController(): get_body(): cannot decode: rawbody = {}'.format(rawbody))
+                    self.logger.error('ServicesController(): get_body(): cannot decode: datatype = {}'.format(datatype))
                     params = wrk[1]
             else:
                 if text:
@@ -142,7 +142,7 @@ class FilesController(RESTResource):
         if params is None:
             self.logger.warning('FilesController.save_logging_config(): Bad request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.debug("FilesController.save_logging_config(): '{}'".format(params))
+        self.logger.debug('FilesController.save_logging_config(): {} characters'.format(len(params)))
 
         filename = self._sh.get_config_file(BASE_LOG)
         bak_filename = filename + '.bak'
@@ -239,7 +239,7 @@ class FilesController(RESTResource):
         if params is None:
             self.logger.warning('FilesController.save_struct_config(): Bad request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.debug("FilesController.save_struct_config({}): '{}'".format(filename, params))
+        self.logger.debug('FilesController.save_struct_config({}): {} characters'.format(filename, len(params)))
 
         filepath = contained_path(self.structs_dir, filename + '.yaml')
         with open(filepath, 'w', encoding='UTF-8') as f:
@@ -314,7 +314,7 @@ class FilesController(RESTResource):
         if params is None:
             self.logger.warning('FilesController(): save_items_config(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.debug("FilesController(): save_items_config(): '{}'".format(params))
+        self.logger.debug('FilesController.save_items_config(): {} characters'.format(len(params)))
 
         filename = contained_path(self.items_dir, filename + '.yaml')
         with open(filename, 'w', encoding='UTF-8') as f:
@@ -373,7 +373,7 @@ class FilesController(RESTResource):
         if params is None:
             self.logger.warning('FilesController.save_scenes_config(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.debug("FilesController.save_scenes_config(): '{}'".format(params))
+        self.logger.debug('FilesController.save_scenes_config(): {} characters'.format(len(params)))
 
         filename = contained_path(self.scenes_dir, filename + '.yaml')
         with open(filename, 'w', encoding='UTF-8') as f:
@@ -433,7 +433,7 @@ class FilesController(RESTResource):
         if params is None:
             self.logger.warning('FilesController.save_functions_config(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.debug("FilesController.save_functions_config(): '{}'".format(params))
+        self.logger.debug('FilesController.save_functions_config(): {} characters'.format(len(params)))
 
         filename = contained_path(self.functions_dir, filename + '.py')
         with open(filename, 'w', encoding='UTF-8') as f:
@@ -553,7 +553,7 @@ class FilesController(RESTResource):
         if params is None:
             self.logger.warning('FilesController.save_logics_config(): Bad, request')
             raise cherrypy.HTTPError(status=411)
-        self.logger.debug("FilesController.save_logics_config(): '{}'".format(params))
+        self.logger.debug('FilesController.save_logics_config(): {} characters'.format(len(params)))
 
         filename = contained_path(self.logics_dir, filename)
         with open(filename, 'w', encoding='UTF-8') as f:

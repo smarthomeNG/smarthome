@@ -124,6 +124,40 @@ class TestEditableConfig(_Base):
         self.assertNotIn('editable_config', result)
 
 
+class TestTargetFileOutsideItemsDir(_Base):
+    """A file name in the request body must not lead outside the items directory."""
+
+    def setUp(self):
+        super().setUp()
+        items_dir = os.path.join(self.tmpdir.name, 'items')
+        os.makedirs(items_dir)
+        setattr(self.sh, '_items_dir', items_dir)
+        with self._post_body({'config': {'type': 'num'}}):
+            self.controller.add(id='source')
+
+    def _assert_refused(self, method, *args, **data):
+        request = self._post_body({**data, 'filename': '../evil'})
+        with request, self.assertRaises(cherrypy.HTTPError) as raised:
+            cherrypy.request.method = 'POST'
+            method(*args)
+
+        self.assertEqual(400, raised.exception.status)
+        self.assertEqual(['items'], os.listdir(self.tmpdir.name))
+        items = Items.get_instance()
+        assert items is not None
+        self.assertIsNotNone(items.return_item('source'))
+        self.assertIsNone(items.return_item('target'))
+
+    def test_add(self):
+        self._assert_refused(self.controller.add, 'target', config={'type': 'num'})
+
+    def test_rename(self):
+        self._assert_refused(self.controller.rename, 'source', new_path='target')
+
+    def test_copy(self):
+        self._assert_refused(self.controller.copy, 'source', new_path='target')
+
+
 class TestAdd(_Base):
     def test_add_creates_item(self):
         with self._post_body({'config': {'type': 'num'}}):

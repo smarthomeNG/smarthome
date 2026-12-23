@@ -172,7 +172,6 @@ class ConfigController(RESTResource):
         filename = self._sh.get_config_file(BASE_HOLIDAY)
         self.holidays_confdata = shyaml.yaml_load_roundtrip(filename, raise_on_error=True)
         self.logger.info("update_holidays: self.holidays_confdata = '{}'".format(self.holidays_confdata))
-        self.logger.info("update_holidays: data['common']['data'] = '{}'".format(data['common']['data']))
 
         if self.holidays_confdata.get('location', None) is None:
             self.holidays_confdata['location'] = {}
@@ -251,31 +250,26 @@ class ConfigController(RESTResource):
             if result['mqtt']['data'].get('enabled', None) is None:
                 result['mqtt']['data']['enabled'] = True
             result['mqtt']['meta'] = self.mqtt_conf
-            self.logger.info('  - index: core = {}'.format(result))
             return json.dumps(result)
 
         if id == 'common':
             result['data'] = self.core_confdata
             result['meta'] = self.core_conf
-            self.logger.info('  - index: common = {}'.format(result))
             return json.dumps(result)
 
         if id == 'http':
             result['data'] = self.module_confdata.get('http', {})
             result['meta'] = self.http_conf
-            self.logger.info('  - index: http = {}'.format(result))
             return json.dumps(result)
 
         if id == 'websocket':
             result['data'] = self.module_confdata.get('websocket', {})
             result['meta'] = self.websocket_conf
-            self.logger.info('  - index: http = {}'.format(result))
             return json.dumps(result)
 
         if id == 'admin':
             result['data'] = self.module_confdata.get('admin', {})
             result['meta'] = self.admin_conf
-            self.logger.info('  - index: admin = {}'.format(result))
             return json.dumps(result)
 
         if id == 'mqtt':
@@ -283,7 +277,6 @@ class ConfigController(RESTResource):
             if result['data'].get('enabled', None) is None:
                 result['data']['enabled'] = True
             result['meta'] = self.mqtt_conf
-            self.logger.info('  - index: admin = {}'.format(result))
             return json.dumps(result)
 
         if id == 'check_config_etc':
