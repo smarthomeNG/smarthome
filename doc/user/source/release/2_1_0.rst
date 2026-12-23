@@ -27,3 +27,85 @@ Release-Notes beschrieben.
 
     * ``pause_item`` is handled by SmartPlugin for every plugin declaring it in ``plugin.yaml``; while the item is
       ``True`` the plugin does not start. A configured item that does not exist is warned about
+
+  * lib.daemon: files created by the daemon are no longer writable for all users of the system
+
+    * Files created by earlier versions keep their permissions. To correct them once, run
+      ``chmod -R o-w /usr/local/smarthome`` (use the directory of your installation)
+    * Other users that have to change files of SmartHomeNG must be a member of the group owning the files
+
+  * lib.backup: backup files are readable for owner and group only (mode 0640)
+  * lib.shyaml, lib.logic, lib.log, modules.admin: changing the configuration no longer overwrites a config file
+    which cannot be parsed (e.g. because of a duplicate key). The change is refused until the file has been corrected
+  * modules.websocket, modules.admin: access by a name that may belong to a foreign website is logged as a warning.
+    IP addresses, names without a dot and names ending in ``.local``, ``.lan``, ``.internal`` or ``.home.arpa`` are not
+    affected. For smartVISU the name in the address bar of the browser counts, not the configured websocket address
+  * modules.admin, modules.http:
+
+    * a changed password is effective immediately. All existing logins become invalid, everyone has to log in again once
+    * passwords and other secrets from configuration data and requests are no longer logged
+    * file names in API requests can no longer lead outside the directories for cache, logics and items
+    * deleting a logger removes all of its handlers, the thread list shows the correct number of thread pool threads
+
+  * modules.websocket:
+
+    * items with ``visu_acl: deny`` are no longer sent to the visu, neither values nor series. To make an item visible
+      but not writable, use ``ro``
+    * ``visu_acl`` takes precedence over ``acl`` for reading, too
+    * a disconnected visu no longer stops the updates of the other visus
+    * looking up the hostname of a visu no longer blocks the websocket server
+
+  * modules.mqtt:
+
+    * an exception in a plugin or logic no longer stops the reception of all MQTT messages
+    * if the broker or its name cannot be reached at startup, the module connects as soon as it can. The start of
+      SmartHomeNG no longer waits for the connection
+    * last will and disconnect are sent on shutdown, the birth message is also sent after a reconnect
+
+  * lib.model.mqttplugin: several instances of a plugin can subscribe to the same topic. Deleted items no longer
+    receive values
+  * lib.item:
+
+    * deleting an item no longer leaves the plugins stopped which used the item
+    * an item with an invalid ``crontab`` or a plugin failing in ``parse_item()`` no longer keeps SmartHomeNG from
+      starting or the item from being created. The error is logged
+    * editing an item while another item operation is running is refused without changing the item
+    * a refused change (e.g. unknown type or invalid ``crontab``) leaves the item and its plugin bindings unchanged. If
+      creating an item fails, no entry is left in the item file
+    * if a hysteresis threshold or timer cannot be evaluated, the item keeps its state. The threshold counted as 0
+      before, so the item could switch on
+    * ``item.timer()`` with an invalid duration logs an error and no longer sets the value immediately
+    * attributes and structs that refer to themselves no longer block or end the start. The reference is logged and
+      ignored
+
+  * lib.plugin, lib.module: a section without parameters in ``plugin.yaml`` or ``module.yaml`` is reported and ignored
+  * lib.plugin:
+
+    * a plugin that fails to load leaves no scheduler jobs or item bindings behind
+    * plugins with startorder early or late that were loaded at runtime are stopped at shutdown
+
+  * lib.model.smartplugin: stopping an asyncio plugin directly after its start no longer hangs
+  * lib.metadata: lists with a wrong number of elements (type ``list(n)``) are reported like other invalid values
+  * lib.model.smartdeviceplugin:
+
+    * connection errors (e.g. of HTTP requests) no longer keep the following commands of a cyclic read from being sent.
+      Like other send errors, they reset the item to its previous value when writing
+    * with ``autoreconnect``, connection attempts continue until the connection is established or the plugin stops
+    * HTTP requests have a timeout (``timeout`` if configured, otherwise 10 seconds)
+    * a UDP packet that is not valid UTF-8 no longer stops the reception
+    * item values in ``params`` expressions of ``commands.py`` are no longer evaluated as code
+
+  * lib.triggertimes: crontabs keep running when the clocks change. In the repeated hour, a crontab whose minute or hour
+    starts with ``*`` runs in both passes, any other only in the first one
+  * lib.orb: ``sun.rise()`` and ``sun.set()`` with degree and minute offset return the next time in the future.
+    ``moon.phase()`` returns 0 to 7 only
+  * lib.daemon: ``-s``, ``-r`` and ``-l`` no longer send signals to other processes if the pid file is outdated
+  * lib.smarthome: a restart keeps the options ``-c``, ``-u``, ``-e`` and ``-p``
+  * lib.shyaml: yaml files are replaced atomically, so a power failure no longer leaves a truncated configuration
+  * lib.backup: a failed restore no longer blocks the next one. The archive is renamed to ``.failed``
+  * lib.shpypi: messages of pip no longer abort the start, the exit code decides
+  * tools:
+
+    * db_migrate masks passwords in its output
+    * postinstall no longer adds the current directory to ``PATH``. In existing installations, remove ``:.`` at the end
+      of the ``PATH`` line below ``# shng-additions`` in ``~/.bashrc``
