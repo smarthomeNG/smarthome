@@ -30,7 +30,7 @@ import threading
 import time
 
 import dateutil.relativedelta
-from dateutil.tz import tzutc
+from dateutil.tz import datetime_ambiguous, datetime_exists, resolve_imaginary, tzutc
 
 from lib.shtime import Shtime
 
@@ -72,6 +72,21 @@ def get_invalid_time():
     return datetime.datetime.now(tzutc()) + dateutil.relativedelta.relativedelta(years=+10)
 
 
+def _is_before(first: datetime.datetime, second: datetime.datetime) -> bool:
+    """
+    Compare two datetimes as points in time.
+
+    Python compares aware datetimes sharing a tzinfo by wall time and ignores ``fold``.
+
+    :param first: aware or naive datetime
+    :param second: datetime of the same kind as ``first``
+    :return: True if ``first`` is earlier than ``second``
+    """
+    if first.tzinfo is None:
+        return first < second
+    return first.timestamp() < second.timestamp()
+
+
 class TriggerTimes:
     """
     TriggerTimes loader class. (TriggerTimes-methods from lib/scheduler.py are moved here.)
@@ -107,7 +122,7 @@ class TriggerTimes:
 
         _triggertimes_instance = self
 
-    def get_next(self, triggertime: str, starttime: datetime, location=None):
+    def get_next(self, triggertime: str, starttime: datetime.datetime, location=None):
         """
         Find the next point in time starting from start for a given location
         Location is important if there is sunrise/set or moonrise/set included
@@ -140,7 +155,7 @@ class TriggerTimes:
         self.logger.debug(tt)
         return tt.get_next(starttime)
 
-    def remove_eventually_known_triggertime(self, triggertime: str, starttime: datetime, location=None):
+    def remove_eventually_known_triggertime(self, triggertime: str, starttime: datetime.datetime, location=None):
         """
         remove a possibly known triggertime from list of known triggertimes
 
@@ -213,7 +228,7 @@ This attribute parameter may be one of:
 
     * init optional with timeshift, the init keyword is handled by the scheduler itself and will never show up here
         * crontab: init+1  --> 1 second after initialisation
-        * crontab: init+5m --> 5 minutes after initialisation
+        * crontab: init+10 --> 10 seconds after initialisation
 
     * sun- or moonbound time instruction 
         * crontab: 17:00<sunset<20:00 --> means sunset but a time at least equal or later than 17:00 and earlier or latest at 20:00
@@ -505,13 +520,20 @@ class Crontab(TriggerTime):
         """
         return r
 
-    def get_next(self, starttime: datetime):
+    def get_next(self, starttime: datetime.datetime):
         """
         Calculates the next crontab triggertime
 
+        The crontab describes wall clock times of the timezone of ``starttime``. On clock changes:
+
+        * repeated hour: a crontab whose minute or hour field starts with ``*`` runs in both passes,
+          any other crontab only in the first one
+        * skipped hour: a crontab whose minute or hour field starts with ``*`` omits the missing times,
+          any other crontab runs later by the length of the gap
+
         :param starttime: the datetime to start the search from
         :type starttime: datetime
-        :return: found date and time of next occurence or a time way up in the future
+        :return: found date and time of next occurence, always later than ``starttime``, or a time way up in the future
         :rtype: datetime
         """
         if not self._is_valid:
@@ -519,91 +541,148 @@ class Crontab(TriggerTime):
 
         with self._lock:
             tik = time.perf_counter()
-            if self.next_event is None:
-                self.next_event = datetime.datetime.min
-                self.next_event = self.next_event.replace(tzinfo=starttime.tzinfo)
-            if starttime < self.next_event:
+            if self.next_event is not None and _is_before(starttime, self.next_event):
                 logger.debug(
                     f'looking for the next event after {starttime} was already calculated as {self.next_event}'
                 )
                 return self.next_event
-            days_max_count = 365 * 25
-            days = 0
-            searchtime = starttime
-            # logger.debug(f'looking for the next event after {starttime}')
-            searchtime = searchtime.replace(microsecond=0) + datetime.timedelta(
-                seconds=1
-            )  # smallest amount higher than given time
-            while True:
-                # logger.warning(f"{searchtime}")
-                days = abs((starttime - searchtime).days)
-                if days > days_max_count:
-                    logger.error(f"No matches for '{self._triggertime}' after {days} examined days, giving up")
-                    return get_invalid_time()
-                # preset current searcher
-                year = searchtime.year
-                month, em = Crontab.get_next_in_sorted_list(searchtime.month, self.month_range, 1, 12)
-                if month is not None:
-                    if not em:
-                        # if not an exact match for month then set starttime to earliest of next month
-                        searchtime = searchtime.replace(month=month, day=1, hour=0, minute=0, second=0)
-                    day, em = Crontab.get_next_in_sorted_list(
-                        searchtime.day, self.day_range, 1, calendar.monthrange(year, month)[1]
-                    )
-                    if day is not None:
-                        if not em:
-                            searchtime = searchtime.replace(day=day, hour=0, minute=0, second=0)
-                        weekday = searchtime.weekday()
-                        if weekday in self.weekday_range:
-                            hour, em = Crontab.get_next_in_sorted_list(searchtime.hour, self.hour_range, 0, 23)
-                            if hour is not None:
-                                if not em:
-                                    searchtime = searchtime.replace(hour=hour, minute=0, second=0)
-                                minute, em = Crontab.get_next_in_sorted_list(
-                                    searchtime.minute, self.minute_range, 0, 59
-                                )
-                                if minute is not None:
-                                    if not em:
-                                        searchtime = searchtime.replace(minute=minute, second=0)
-                                    second, em = Crontab.get_next_in_sorted_list(
-                                        searchtime.second, self.second_range, 0, 59
-                                    )
-                                    if second is not None:
-                                        if not em:
-                                            searchtime = searchtime.replace(second=second)
-                                        # we found the next event, so leave the while loop here
-                                        break
-                                    else:
-                                        searchtime = searchtime.replace(second=0) + datetime.timedelta(minutes=1)
-                                        continue
-                                else:
-                                    searchtime = searchtime.replace(minute=0, second=0) + datetime.timedelta(minutes=60)
-                                    continue
-                            else:  # hour not found, goto next day at early morning
-                                searchtime = searchtime.replace(hour=0, minute=0, second=0) + datetime.timedelta(days=1)
-                                continue
-                        else:  # weekday not found, proceed at next day early morning
-                            searchtime = searchtime.replace(hour=0, minute=0, second=0) + datetime.timedelta(days=1)
-                            continue
-                    else:  # day not found, start at beginning of next month
-                        advance_days = calendar.monthrange(year, searchtime.month)[1]
-                        searchtime = searchtime.replace(day=1, hour=0, minute=0, second=0) + datetime.timedelta(
-                            days=advance_days
-                        )
-                        continue
-                else:
-                    # goto next month, set hour, minute and second to 0, set day to 1
-                    searchtime = searchtime.replace(
-                        year=searchtime.year + 1, month=1, day=1, hour=0, minute=0, second=0
-                    )
-                    continue
 
-            self.next_event = searchtime
+            if starttime.tzinfo is None:
+                next_event = self._next_wall_time(starttime)
+            else:
+                next_event = self._next_aware_time(starttime)
+            if next_event is None:
+                return get_invalid_time()
+
+            self.next_event = next_event
             tok = time.perf_counter() - tik
             self.max_calc_time = max(self.max_calc_time, tok)
-            logger.debug(f'next event is at {searchtime}, calc took {tok:0.4f} sec, max: {self.max_calc_time:0.4f} sec')
+            logger.debug(f'next event is at {next_event}, calc took {tok:0.4f} sec, max: {self.max_calc_time:0.4f} sec')
 
-            return searchtime
+            return next_event
+
+    def _next_aware_time(self, starttime: datetime.datetime) -> datetime.datetime | None:
+        """
+        Find the first point in time after ``starttime`` at which the crontab matches its timezone's wall clock.
+
+        :param starttime: aware datetime
+        :return: aware datetime in the timezone of ``starttime``, or None if the crontab never matches
+        """
+        offsets = [
+            (starttime + datetime.timedelta(days=days)).utcoffset() or datetime.timedelta() for days in (-1, 0, 1)
+        ]
+        shift = max(offsets) - min(offsets)
+        wall = starttime.replace(tzinfo=None)
+        # around a clock change a wall time before the current one can still be ahead
+        walls = [wall, wall - shift] if shift else [wall]
+        found = [self._first_occurrence_after(w, starttime) for w in walls]
+        return min((f for f in found if f is not None), key=datetime.datetime.timestamp, default=None)
+
+    def _first_occurrence_after(
+        self, wall: datetime.datetime, starttime: datetime.datetime
+    ) -> datetime.datetime | None:
+        """
+        Walk the matching wall clock times after ``wall`` until one happens after ``starttime``.
+
+        :param wall: naive wall clock time to start the walk at
+        :param starttime: aware datetime the result has to be later than
+        :return: aware datetime in the timezone of ``starttime``, or None if the crontab never matches
+        """
+        repeats = any(field is not None and field.startswith('*') for field in (self.minute, self.hour))
+        start = starttime.timestamp()
+        skipped = None  # first run moved out of a skipped hour
+        candidate = wall
+        while (candidate := self._next_wall_time(candidate)) is not None:
+            local = candidate.replace(tzinfo=starttime.tzinfo)
+            if not datetime_exists(local):
+                if not repeats and skipped is None:
+                    moved = resolve_imaginary(local)
+                    if moved.timestamp() > start:
+                        skipped = moved
+                continue
+            occurrences = [local]
+            if repeats and datetime_ambiguous(local):
+                occurrences.append(local.replace(fold=1))
+            for occurrence in occurrences:
+                if occurrence.timestamp() > start:
+                    if skipped is None:
+                        return occurrence
+                    return min(occurrence, skipped, key=datetime.datetime.timestamp)
+        return skipped
+
+    def _next_wall_time(self, wall: datetime.datetime) -> datetime.datetime | None:
+        """
+        Find the first wall clock time after ``wall`` matching the crontab fields.
+
+        :param wall: datetime, only its calendar and clock fields are used
+        :return: matching datetime, or None if there is none within 25 years
+        """
+        days_max_count = 365 * 25
+        days = 0
+        searchtime = wall
+        # logger.debug(f'looking for the next event after {starttime}')
+        searchtime = searchtime.replace(microsecond=0) + datetime.timedelta(
+            seconds=1
+        )  # smallest amount higher than given time
+        while True:
+            # logger.warning(f"{searchtime}")
+            days = abs((wall - searchtime).days)
+            if days > days_max_count:
+                logger.error(f"No matches for '{self._triggertime}' after {days} examined days, giving up")
+                return None
+            # preset current searcher
+            year = searchtime.year
+            month, em = Crontab.get_next_in_sorted_list(searchtime.month, self.month_range, 1, 12)
+            if month is not None:
+                if not em:
+                    # if not an exact match for month then set starttime to earliest of next month
+                    searchtime = searchtime.replace(month=month, day=1, hour=0, minute=0, second=0)
+                day, em = Crontab.get_next_in_sorted_list(
+                    searchtime.day, self.day_range, 1, calendar.monthrange(year, month)[1]
+                )
+                if day is not None:
+                    if not em:
+                        searchtime = searchtime.replace(day=day, hour=0, minute=0, second=0)
+                    weekday = searchtime.weekday()
+                    if weekday in self.weekday_range:
+                        hour, em = Crontab.get_next_in_sorted_list(searchtime.hour, self.hour_range, 0, 23)
+                        if hour is not None:
+                            if not em:
+                                searchtime = searchtime.replace(hour=hour, minute=0, second=0)
+                            minute, em = Crontab.get_next_in_sorted_list(searchtime.minute, self.minute_range, 0, 59)
+                            if minute is not None:
+                                if not em:
+                                    searchtime = searchtime.replace(minute=minute, second=0)
+                                second, em = Crontab.get_next_in_sorted_list(
+                                    searchtime.second, self.second_range, 0, 59
+                                )
+                                if second is not None:
+                                    if not em:
+                                        searchtime = searchtime.replace(second=second)
+                                    # we found the next event
+                                    return searchtime
+                                else:
+                                    searchtime = searchtime.replace(second=0) + datetime.timedelta(minutes=1)
+                                    continue
+                            else:
+                                searchtime = searchtime.replace(minute=0, second=0) + datetime.timedelta(minutes=60)
+                                continue
+                        else:  # hour not found, goto next day at early morning
+                            searchtime = searchtime.replace(hour=0, minute=0, second=0) + datetime.timedelta(days=1)
+                            continue
+                    else:  # weekday not found, proceed at next day early morning
+                        searchtime = searchtime.replace(hour=0, minute=0, second=0) + datetime.timedelta(days=1)
+                        continue
+                else:  # day not found, start at beginning of next month
+                    advance_days = calendar.monthrange(year, searchtime.month)[1]
+                    searchtime = searchtime.replace(day=1, hour=0, minute=0, second=0) + datetime.timedelta(
+                        days=advance_days
+                    )
+                    continue
+            else:
+                # goto next month, set hour, minute and second to 0, set day to 1
+                searchtime = searchtime.replace(year=searchtime.year + 1, month=1, day=1, hour=0, minute=0, second=0)
+                continue
 
 
 class Skytime(TriggerTime):
@@ -825,7 +904,7 @@ class Skytime(TriggerTime):
         finally:
             logger.debug(f'Leave Skytime.parse_triggertime({self._triggertime})')
 
-    def get_next(self, starttime: datetime):
+    def get_next(self, starttime: datetime.datetime):
         """
         Calculates the next skyevent bound triggertime
 
@@ -844,10 +923,7 @@ class Skytime(TriggerTime):
             raise ValueError(f'definition of {self._triggertime} was not successfully parsed!')
         with self._lock:
             tik = time.perf_counter()
-            if self.next_event is None:
-                self.next_event = datetime.datetime.min
-                self.next_event = self.next_event.replace(tzinfo=starttime.tzinfo)
-            if starttime < self.next_event:
+            if self.next_event is not None and _is_before(starttime, self.next_event):
                 logger.debug(
                     f'looking for the next event after {starttime} was already calculated as {self.next_event}'
                 )
@@ -856,7 +932,11 @@ class Skytime(TriggerTime):
             days = 0
             searchtime = starttime
             # logger.debug(f'looking for the next event after {starttime}')
-            searchtime = searchtime + datetime.timedelta(microseconds=1)  # smallest amount higher than given time
+            # smallest amount higher than given time
+            if searchtime.tzinfo is None:
+                searchtime = searchtime + datetime.timedelta(microseconds=1)
+            else:
+                searchtime = Shtime.add_seconds(searchtime, 0.000001)
             while True:
                 # logger.warning(f"searchtime: {searchtime}")
                 # logger.warning(f"difference {searchtime-starttime}")
@@ -947,7 +1027,7 @@ class Skytime(TriggerTime):
                                         f'Wrong syntax: {self._triggertime}. Should be [H:M<](skyevent)[+|-][offset][<H:M]'
                                     )
                                     return get_invalid_time()
-                                if dmin > eventtime:
+                                if _is_before(eventtime, dmin):
                                     eventtime = dmin
 
                             if self.h_max is not None and self.m_max is not None:
@@ -964,16 +1044,16 @@ class Skytime(TriggerTime):
 
                                 # the time offset for the event might be a higher negative number
                                 # in this case it could be that dmax is way below the searchtime
-                                if dmax < searchtime:
+                                if _is_before(dmax, searchtime):
                                     # in this case we need to look the next day again
                                     searchtime = searchtime.replace(
                                         hour=0, minute=0, second=0, microsecond=0
                                     ) + datetime.timedelta(days=1)
                                     continue
 
-                                if dmax < eventtime:
+                                if _is_before(dmax, eventtime):
                                     eventtime = dmax
-                            if eventtime < searchtime:
+                            if _is_before(eventtime, searchtime):
                                 logger.debug(
                                     f"eventtime ({eventtime}) is still earlier than current searchtime ({searchtime}), skip to searchtime's early morning"
                                 )

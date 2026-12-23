@@ -27,6 +27,8 @@ import logging
 import datetime
 import os
 
+import dateutil.tz
+
 from tests.mock.core import MockSmartHome
 
 from lib.triggertimes import Crontab, Skytime
@@ -76,6 +78,80 @@ def _make_sky_env(tz='Europe/Berlin'):
 
     Skytime.set_smarthome_reference(_SkySh(shtime, sun))
     return shtime, sun
+
+
+class TestCrontabClockChange(unittest.TestCase):
+    """Europe/Berlin 2026: 02:00-03:00 repeats on 25.10. and is skipped on 29.03."""
+
+    def setUp(self):
+        self.tz = dateutil.tz.gettz('Europe/Berlin')
+
+    def _utc(self, month, day, hour, minute=0):
+        return datetime.datetime(2026, month, day, hour, minute, tzinfo=dateutil.tz.tzutc())
+
+    def _fires(self, triggertime, begin, end):
+        """UTC times a crontab fires in (begin, end], recalculated after each run like the scheduler does."""
+        crontab = Crontab(triggertime)
+        fires = []
+        now = begin
+        while True:
+            nxt = crontab.get_next(now.astimezone(self.tz))
+            self.assertGreater(nxt.timestamp(), now.timestamp())
+            if nxt.timestamp() > end.timestamp():
+                return fires
+            fires.append(nxt.astimezone(dateutil.tz.tzutc()))
+            now = fires[-1]
+
+    def test_interval_runs_through_repeated_hour(self):
+        begin, end = self._utc(10, 24, 23, 30), self._utc(10, 25, 2, 30)
+        expected = [begin + datetime.timedelta(minutes=5 * i) for i in range(1, 37)]
+        self.assertEqual(self._fires('*/5 * * * *', begin, end), expected)
+
+    def test_hourly_runs_in_both_passes(self):
+        fires = self._fires('30 * * * *', self._utc(10, 24, 23), self._utc(10, 25, 3))
+        self.assertEqual(
+            fires,
+            [self._utc(10, 24, 23, 30), self._utc(10, 25, 0, 30), self._utc(10, 25, 1, 30), self._utc(10, 25, 2, 30)],
+        )
+
+    def test_interval_within_fixed_hour_runs_in_both_passes(self):
+        fires = self._fires('*/30 2 * * *', self._utc(10, 24, 23), self._utc(10, 25, 12))
+        self.assertEqual(
+            fires,
+            [self._utc(10, 25, 0, 0), self._utc(10, 25, 0, 30), self._utc(10, 25, 1, 0), self._utc(10, 25, 1, 30)],
+        )
+
+    def test_fixed_time_in_repeated_hour_runs_once(self):
+        fires = self._fires('30 2 * * *', self._utc(10, 24, 12), self._utc(10, 26, 12))
+        self.assertEqual(fires, [self._utc(10, 25, 0, 30), self._utc(10, 26, 1, 30)])
+
+    def test_fixed_time_not_repeated_when_asked_during_second_pass(self):
+        # 01:10 UTC is 02:10 CET, the second pass
+        nxt = Crontab('30 2 * * *').get_next(self._utc(10, 25, 1, 10).astimezone(self.tz))
+        self.assertEqual(nxt.timestamp(), self._utc(10, 26, 1, 30).timestamp())
+
+    def test_cached_result_is_not_compared_by_wall_time(self):
+        crontab = Crontab('*/5 * * * *')
+        first = crontab.get_next(self._utc(10, 25, 0, 52).astimezone(self.tz))
+        self.assertEqual(first.timestamp(), self._utc(10, 25, 0, 55).timestamp())
+        nxt = crontab.get_next(self._utc(10, 25, 1, 1).astimezone(self.tz))
+        self.assertEqual(nxt.timestamp(), self._utc(10, 25, 1, 5).timestamp())
+
+    def test_interval_runs_through_skipped_hour(self):
+        begin, end = self._utc(3, 29, 0, 30), self._utc(3, 29, 1, 30)
+        expected = [begin + datetime.timedelta(minutes=5 * i) for i in range(1, 13)]
+        self.assertEqual(self._fires('*/5 * * * *', begin, end), expected)
+
+    def test_fixed_time_in_skipped_hour_runs_one_hour_later(self):
+        # 02:30 does not exist on 29.03.: the job runs once, at 03:30 CEST (01:30 UTC)
+        fires = self._fires('30 2 * * *', self._utc(3, 28, 12), self._utc(3, 30, 12))
+        self.assertEqual(fires, [self._utc(3, 29, 1, 30), self._utc(3, 30, 0, 30)])
+        nxt = Crontab('30 2 * * *').get_next(self._utc(3, 29, 1, 10).astimezone(self.tz))
+        self.assertEqual((nxt.hour, nxt.minute, nxt.timestamp()), (3, 30, self._utc(3, 29, 1, 30).timestamp()))
+
+    def test_fixed_times_around_skipped_hour_run_in_order(self):
+        fires = self._fires('0,45 2,3 * * *', self._utc(3, 29, 0), self._utc(3, 29, 12))
+        self.assertEqual(fires, [self._utc(3, 29, 1, 0), self._utc(3, 29, 1, 45)])
 
 
 class TestCrontab(unittest.TestCase):
@@ -274,6 +350,34 @@ class TestSkytimeSolsticeGuard(unittest.TestCase):
                 )
             prev = nxt
             starttime = nxt + datetime.timedelta(microseconds=1)
+
+
+@unittest.skipUnless(HAS_EPHEM, 'pyephem not installed')
+class TestSkytimeRepeatedHour(unittest.TestCase):
+    """Sky events in the hour that repeats on 25.10.2026 (Europe/Berlin)."""
+
+    def setUp(self):
+        self.shtime, _ = _make_sky_env()
+
+    def _utc(self, hour, minute=0):
+        return datetime.datetime(2026, 10, 25, hour, minute, tzinfo=dateutil.tz.tzutc())
+
+    def _next_moonrise(self, eventtime, starttime):
+        def moonrise(doff, moff, dt):
+            return eventtime if dt < eventtime else eventtime + datetime.timedelta(days=1)
+
+        Skytime.sh.moon = type('Moon', (), {'rise': staticmethod(moonrise), 'set': staticmethod(moonrise)})()
+        return Skytime('moonrise').get_next(starttime.astimezone(self.shtime.tzinfo()))
+
+    def test_event_in_second_pass_after_start_in_first_pass(self):
+        # start 02:50 CEST, event 02:10 CET
+        nxt = self._next_moonrise(self._utc(1, 10), self._utc(0, 50))
+        self.assertEqual(nxt.timestamp(), self._utc(1, 10).timestamp())
+
+    def test_event_in_first_pass_is_over_in_second_pass(self):
+        # start 02:10 CET, event 02:50 CEST
+        nxt = self._next_moonrise(self._utc(0, 50), self._utc(1, 10))
+        self.assertGreater(nxt.timestamp(), self._utc(1, 10).timestamp())
 
 
 if __name__ == '__main__':
