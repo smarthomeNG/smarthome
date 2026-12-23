@@ -84,6 +84,7 @@ import lib.vardir
 import lib.orb
 import lib.backup
 import lib.translation
+import lib.trustednames
 from lib.shtime import Shtime
 import lib.shyaml
 from lib.shpypi import Shpypi
@@ -135,6 +136,10 @@ class SmartHome(lib.pluginalias.PluginAliasMixin):
     _fallback_language_order = 'en,de'
     _threadinfo_export = False
     _default_logtext = None
+
+    # access by names, see lib.trustednames.NamePolicy
+    _allowed_names = ()
+    _unknown_names = lib.trustednames.DEFAULT_UNKNOWN_NAMES
 
     # for scheduler
     _restart_on_num_workers = 30
@@ -312,6 +317,15 @@ class SmartHome(lib.pluginalias.PluginAliasMixin):
                 'tools/upgrade_check.py to adjust the items'
             )
 
+    def _check_unknown_names(self) -> None:
+        """Log an error if ``unknown_names`` in etc/smarthome.yaml has an invalid value, which is replaced by the default"""
+        valid = [mode.value for mode in lib.trustednames.UnknownNames]
+        if str(self._unknown_names).strip().lower() not in valid:
+            self._logger.error(
+                f"smarthome.yaml: invalid unknown_names '{self._unknown_names}' (must be one of {', '.join(valid)}), "
+                f"using '{lib.trustednames.DEFAULT_UNKNOWN_NAMES}'"
+            )
+
     def __init__(self, MODE, extern_conf_dir='', config_etc=False):
         """
         Initialization of main smarthome object
@@ -465,6 +479,7 @@ class SmartHome(lib.pluginalias.PluginAliasMixin):
             self._logger.warning(f'Encoding should be UTF8 but is instead {default_encoding}')
 
         self._warn_deprecated_settings()
+        self._check_unknown_names()
 
         if self._extern_conf_dir != BASE:
             self._logger.notice(f'Using config dir {self._extern_conf_dir}')

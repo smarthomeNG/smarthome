@@ -48,6 +48,8 @@ from lib.shtime import Shtime
 =
 """
 
+ALL_LOGS = '*'  # entry in visu_logs that allows every log
+
 
 class Protocol:
     version = '1.0.5'
@@ -71,6 +73,7 @@ class Protocol:
 
         self.client_address = ws_server.client_address
         self.is_secure = ws_server.is_secure
+        self.visu_logs = frozenset(ws_server.get_parameter_value('visu_logs') or ())
         # self.get_users = partial(ws_server.get_payload_users, self.protocol_path)
 
         return
@@ -105,6 +108,7 @@ class Protocol:
 
     sv_monitor_items = {}
     sv_monitor_logs = {}
+    visu_logs: frozenset[str] = frozenset({ALL_LOGS})  # names of the logs a client may read
     sv_clients = {}
     sv_update_series = {}
     clients = []
@@ -294,7 +298,11 @@ class Protocol:
                         num = 10
                         if 'max' in data:
                             num = int(data['max'])
-                        if name in self.logs:
+                        if not self.may_read_log(name):
+                            self.logger.warning(
+                                f'Client {self.build_log_info(client_addr)} requested log {name!r}, which is not in visu_logs in etc/module.yaml'
+                            )
+                        elif name in self.logs:
                             answer = {'cmd': 'log', 'name': name, 'log': self.logs[name].export(num), 'init': 'y'}
                             if client_addr not in self.sv_monitor_logs:
                                 self.sv_monitor_logs[client_addr] = []
@@ -863,6 +871,15 @@ class Protocol:
                 None, self.cancel_periodic_series_updates, reply, path, client_addr
             )
         return answer
+
+    def may_read_log(self, name: str) -> bool:
+        """
+        Check whether clients may read a log
+
+        :param name: name of the memory log
+        :return: True if the log is listed in the parameter ``visu_logs``
+        """
+        return ALL_LOGS in self.visu_logs or name in self.visu_logs
 
     async def cancel_log(self, data, client_addr):
         """

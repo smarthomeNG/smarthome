@@ -2,7 +2,7 @@
 module:
     # Global plugin attributes
     classname: Websocket
-    version: 2.0.2
+    version: 2.1.0
     sh_minversion: 1.9.1.2
 #   sh_maxversion:                  # maximum shNG version to use this module (leave empty if latest)
 #    py_minversion:                 # minimum Python version to use for this module
@@ -67,4 +67,10 @@ parameters:
             de: Name der Datei mit dem privaten Schlüssel und der Endung '.key'. Die Datei muss im Verzeichnis ../etc liegen
             en: Name of the private key file. The file musst be stored in ../etc
             fr: Nom du fichier contanent les clés privés. Le fichier doit se trouver dans ../etc
-
+    visu_logs:
+        type: list(str)
+        default: ['*']
+        description:
+            de: "Namen der Logs (Memory-Logs), die eine Visu lesen darf. '*' erlaubt alle, eine leere Liste keines"
+            en: "Names of the logs (memory logs) that a visu may read. '*' allows all of them, an empty list none"
+            fr: "Noms des journaux (en mémoire) qu'une visu peut lire. '*' les autorise tous, une liste vide aucun"

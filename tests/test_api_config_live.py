@@ -16,6 +16,7 @@ from . import common
 
 common.register_shng_log_levels()
 
+from lib.trustednames import NamePolicy, UnknownNames
 from modules.admin.api_config import ConfigController
 
 
@@ -52,6 +53,16 @@ class TestApplyLiveParams(unittest.TestCase):
     def test_live_bool_given_as_text_is_converted(self):
         self.controller.apply_live_params({'allow_system_power': 'yes'})
         self.assertIs(self.sh._allow_system_power, True)
+
+    def test_settings_for_access_by_names_are_applied_and_reset(self):
+        self.controller.apply_live_params({'allowed_names': 'pi.example', 'unknown_names': 'reject'})
+        self.assertEqual(NamePolicy(frozenset({'pi.example'}), UnknownNames.REJECT), self._name_policy())
+        self.controller.apply_live_params({})
+        self.assertEqual(NamePolicy(), self._name_policy())
+
+    def _name_policy(self):
+        settings = vars(self.sh)
+        return NamePolicy.from_config(settings['_allowed_names'], settings['_unknown_names'])
 
     def test_live_str_and_num_are_applied(self):
         self.controller.apply_live_params({'pip_command': 'python3 -m pip', 'db_query_timeout': 30})

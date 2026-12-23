@@ -86,3 +86,5 @@ Datei *etc/module.yaml*
 |                               | Proxy aus ``proxy.conf.js`` verwendet wird.                                                    |
 +-------------------------------+------------------------------------------------------------------------------------------------+
 
+Über welche Namen die API aufgerufen werden darf, wird in der ``etc/smarthome.yaml`` eingestellt, siehe
+:ref:`Zugriff über Namen <zugriff_ueber_namen>`.

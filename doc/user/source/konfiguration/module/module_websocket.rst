@@ -45,6 +45,7 @@ Datei *etc/module.yaml*
        # use_tls: False
        # tls_cert: myprivate.pem
        # tls_key: myprivate.key
+       # visu_logs: ['*']
 
 .. note::
     Das Zertifikat muss ohne Passphrase erstellt werden (bei der Frage nach der Passphrase einfach Enter drücken). Zudem muss der "Common Name"
@@ -82,3 +83,9 @@ Datei *etc/module.yaml*
 |                         | Verzeichnis ``etc`` liegen. Dieser Parameter muss konfiguriert sein, damit eine verschlüsselte       |
 |                         | Kommunikation möglich ist.                                                                           |
 +-------------------------+------------------------------------------------------------------------------------------------------+
+| visu_logs               | **Optional**: Liste der Logs (Memory-Logs), die eine Visu lesen und abonnieren darf. Standard ist    |
+|                         | ``['*']``: alle Logs sind lesbar. Bei einer leeren Liste ist kein Log lesbar.                        |
++-------------------------+------------------------------------------------------------------------------------------------------+
+
+Welche Webseiten eine Verbindung zum Websocket Modul öffnen dürfen, wird in der ``etc/smarthome.yaml`` eingestellt, siehe
+:ref:`Zugriff über Namen <zugriff_ueber_namen>`.

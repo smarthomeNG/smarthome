@@ -76,6 +76,12 @@ die Admin GUI auf der gleichen Seite anzeigt, werden in der :doc:`holidays.yaml 
    * - ``allow_system_power``
      - ``false``
      - Erlaubt der AdminUI, den Rechner (Host) auszuschalten oder neu zu starten. Der Befehl wird mit den Rechten des SmartHomeNG-Benutzers ausgeführt, das Betriebssystem entscheidet über die Berechtigung.
+   * - ``unknown_names``
+     - ``warn``
+     - Umgang mit Zugriffen über unbekannte Namen: ``warn`` (nur loggen), ``reject`` (abweisen und loggen) oder ``ignore`` (nicht prüfen), siehe :ref:`Zugriff über Namen <zugriff_ueber_namen>`
+   * - ``allowed_names``
+     - 
+     - Liste weiterer Namen, über die auf SmartHomeNG und die Visu zugegriffen wird, z.B. ``smarthome.fritz.box``, siehe :ref:`Zugriff über Namen <zugriff_ueber_namen>`
    * - ``config_etc``
      - ``true``
      - Konfigurationsverzeichnisse (items, logics, structs, scenes, functions) unterhalb von etc/ suchen. Vorhandene Verzeichnisse im Hauptverzeichnis werden beim Start automatisch dorthin verschoben. False verwendet die bis 1.12 übliche Struktur (veraltet, entfällt mit 3.0).
@@ -118,6 +124,47 @@ die Admin GUI auf der gleichen Seite anzeigt, werden in der :doc:`holidays.yaml 
    * - ``threadinfo_export``
      - ``false``
      - Alle 120 Sekunden Informationen zu den Threads für das Tool tools/cpuusage.py exportieren
+
+
+.. _zugriff_ueber_namen:
+
+Zugriff über Namen
+------------------
+
+Eine fremde Webseite, die in einem Browser im lokalen Netz geöffnet ist, kann versuchen, über diesen Browser auf
+SmartHomeNG zuzugreifen. Das Websocket Modul und die API der Admin GUI prüfen deshalb, über welchen Namen zugegriffen
+wird:
+
+- Bei der Admin GUI zählt der Name, unter dem SmartHomeNG aufgerufen wird.
+- Beim Websocket Modul zählt der Name der Webseite, die die Verbindung öffnet. Bei der smartVISU ist das der Name in der
+  Adresszeile des Browsers, nicht die in der smartVISU konfigurierte Adresse von SmartHomeNG.
+
+Immer erlaubt sind:
+
+- IP-Adressen. Beim Websocket Modul gilt das für private Adressen und für die Adresse, unter der SmartHomeNG selbst
+  angesprochen wird. Andere öffentliche Adressen müssen in ``allowed_names`` eingetragen werden.
+- Namen ohne Punkt, z.B. ``smarthome``
+- Namen, die auf ``.localhost``, ``.local``, ``.lan``, ``.internal`` oder ``.home.arpa`` enden
+- der Hostname des Rechners, auf dem SmartHomeNG läuft
+- Programme, die keinen Browser verwenden, beim Zugriff auf das Websocket Modul
+
+Alle anderen Namen, z.B. ``smarthome.fritz.box`` oder der Name eines Reverse Proxy, müssen eingetragen werden:
+
+.. code-block:: yaml
+   :caption: etc/smarthome.yaml
+
+   unknown_names: reject
+   allowed_names:
+     - smarthome.fritz.box
+     - visu.example.org
+
+Subdomains sind nicht eingeschlossen, jeder Name muss einzeln eingetragen werden. Das smartvisu Plugin gibt die Namen
+aus ``sv_hostname`` und ``driver_address2`` in der ``config.ini`` der smartVISU selbst an das Websocket Modul weiter.
+
+Mit dem Standardwert ``unknown_names: warn`` wird ein Zugriff über einen unbekannten Namen nur geloggt. Die Meldung
+nennt den Namen und den nötigen Eintrag. Ein späteres Release wird den Standardwert auf ``reject`` ändern.
+
+Wer sich mit ``reject`` ausgesperrt hat, kann die Admin GUI über die IP-Adresse aufrufen und den Namen dort eintragen.
 
 
 .. note::

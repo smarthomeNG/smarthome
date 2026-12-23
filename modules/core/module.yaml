@@ -104,6 +104,23 @@ parameters:
             de: "Erlaubt der AdminUI, den Rechner (Host) auszuschalten oder neu zu starten. Der Befehl wird mit den Rechten des SmartHomeNG-Benutzers ausgeführt, das Betriebssystem entscheidet über die Berechtigung."
             en: "Allow the AdminUI to power off or reboot the host. The command runs with the permissions of the SmartHomeNG user, the operating system decides whether it is permitted."
 
+    unknown_names:
+        live: True
+        type: str
+        default: warn
+        valid_list: ['warn', 'reject', 'ignore']
+        description:
+            de: "Umgang mit Zugriffen auf das Websocket Modul und die API der AdminUI über unbekannte Namen, hinter denen eine fremde Webseite stehen kann: warn = nur loggen, reject = abweisen und loggen, ignore = nicht prüfen. IP-Adressen, Namen ohne Punkt und lokale Domains (z.B. .local, .lan) sind immer erlaubt."
+            en: "Handling of access to the websocket module and the API of the AdminUI by unknown names, which may belong to a foreign website: warn = log only, reject = reject and log, ignore = do not check. IP addresses, names without a dot and local domains (e.g. .local, .lan) are always allowed."
+
+    allowed_names:
+        live: True
+        type: list(str)
+        default: []
+        description:
+            de: "Weitere Namen, über die auf SmartHomeNG und die Visu zugegriffen wird, z.B. smarthome.fritz.box (siehe unknown_names)"
+            en: "Additional names used to access SmartHomeNG and the visu, e.g. smarthome.fritz.box (see unknown_names)"
+
     holidays_country:
         type: str
         default: DE

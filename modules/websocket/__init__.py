@@ -26,6 +26,7 @@ import threading
 import websockets
 
 import time
+from collections.abc import Iterable
 
 import os
 import socket
@@ -33,16 +34,17 @@ import logging
 from typing import Any
 
 from websockets.exceptions import ConnectionClosed
+from websockets.frames import CloseCode
 
 from lib.model.module import Module
 
 from lib.shtime import Shtime
-from lib.trustednames import TrustedNames
+from lib.trustednames import NamePolicy, TrustedNames
 from lib.utils import Utils
 
 
 class Websocket(Module):
-    version = '2.0.2'
+    version = '2.1.0'
     longname = 'Websocket module for SmartHomeNG'
     port = 0
 
@@ -101,7 +103,7 @@ class Websocket(Module):
 
         self.loop = None  # Var to hold the event loop for asyncio
         self._servers = []  # websockets servers started on the loop
-        self._trusted_names = TrustedNames(self.logger)
+        self._trusted_names = TrustedNames(self.logger, policy=lambda: NamePolicy.of(sh))
 
         self.initialize_payload_protocols()
         return
@@ -358,7 +360,9 @@ class Websocket(Module):
         #        if path == '/sync' and not sync_enabled:
         #            return
 
-        self._report_untrusted_origin(websocket)
+        if not self._admits(websocket):
+            await websocket.close(CloseCode.POLICY_VIOLATION, 'unknown origin, see allowed_names in smarthome.yaml')
+            return
         await self.register(websocket)
         try:
             # Determine payload protocol and start it if found and enabled
@@ -381,15 +385,25 @@ class Websocket(Module):
             await self.unregister(websocket)
         return
 
-    def _report_untrusted_origin(self, websocket):
+    def add_trusted_names(self, names: Iterable[str]) -> None:
         """
-        Log a connection that may have been opened by a foreign website; the connection is not affected
+        Accept connections from websites with these names, in addition to ``allowed_names`` in etc/smarthome.yaml
+
+        :param names: names, optionally with port, or URLs; entries without a name are left out
+        """
+        self._trusted_names.add_names(names)
+
+    def _admits(self, websocket) -> bool:
+        """
+        Decide whether to serve a connection, and log it if a foreign website may have opened it
+
+        :param websocket: the new connection
+        :return: False if the connection has to be closed
         """
         headers = websocket.request_headers
         host = next(iter(headers.get_all('Host')), None)
-        for origin in headers.get_all('Origin'):
-            if not self._trusted_names.trusts_origin(origin, host):
-                self._trusted_names.report(origin, f'Websocket connection from {self.client_address(websocket)}')
+        access = f'Websocket connection from {self.client_address(websocket)}'
+        return all(self._trusted_names.admits_origin(origin, host, access) for origin in headers.get_all('Origin'))
 
     async def register(self, websocket):
         """

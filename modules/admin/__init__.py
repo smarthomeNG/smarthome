@@ -33,7 +33,7 @@ from lib.utils import Utils
 from lib.model.module import Module
 from lib.module import Modules
 from lib.shtime import Shtime
-from lib.trustednames import TrustedNames
+from lib.trustednames import NamePolicy, TrustedNames
 
 from .pullimpact import PendingReloads
 from .rest import RESTResource
@@ -132,7 +132,7 @@ class Admin(Module):
             self._init_complete = False
             return
 
-        self._trusted_names = TrustedNames(self.logger)
+        self._trusted_names = TrustedNames(self.logger, policy=lambda: NamePolicy.of(sh))
         self.websocket_host = None
         self.websocket_port = '2424'
 
@@ -323,7 +323,7 @@ class Admin(Module):
                 'tools.caching.delay': 6,
                 'tools.expires.on': True,
                 'tools.expires.secs': 6,
-                'hooks.on_start_resource': self._report_untrusted_host,
+                'hooks.on_start_resource': self._check_host,
                 'request.dispatch': cherrypy.dispatch.MethodDispatcher(),
                 'error_page.default': self._error_page_json,
                 # the http module sets these globally, which would take precedence over 'default'
@@ -333,13 +333,17 @@ class Admin(Module):
             }
         }
 
-    def _report_untrusted_host(self):
+    def _check_host(self) -> None:
         """
-        Log an API request that may have been sent by a foreign website; the request is not affected
+        Reject or log an API request that may have been sent by a foreign website, see ``unknown_names``
+
+        :raises cherrypy.HTTPError: 403 if the request is rejected
         """
         host = cherrypy.request.headers.get('Host')
-        if not self._trusted_names.trusts_host(host):
-            self._trusted_names.report(host, f'Admin API request from {cherrypy.request.remote.ip}')
+        if not self._trusted_names.admits_host(host, f'Admin API request from {cherrypy.request.remote.ip}'):
+            raise cherrypy.HTTPError(
+                403, 'Unknown host name. Use the IP address or add the name to allowed_names in etc/smarthome.yaml'
+            )
 
     def stop(self):
         """ """
