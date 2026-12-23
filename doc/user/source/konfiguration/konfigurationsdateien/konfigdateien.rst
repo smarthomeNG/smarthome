@@ -219,6 +219,9 @@ Für boolsche Item-Attribute, Plugin- und Logik-Parameter macht es keinen Unters
 oder als Text gelesen wird, da SmartHomeNG beides umwandelt. Anders ist es bei Werten, die als Text verwendet werden,
 und in der ``etc/logging.yaml``, deren Werte direkt an das Python Logging übergeben werden.
 
+Namen von Items und Item-Attributen in Item- und Struct-Dateien werden in beiden Versionen so gelesen, wie sie
+geschrieben sind: ``y: 1`` oder ``on:`` bleibt auch in einer Datei mit ``%YAML 1.1`` der Name ``y`` bzw. ``on``.
+
 Umstellen einer Datei von YAML 1.1 auf YAML 1.2:
 
 1. SmartHomeNG beenden.

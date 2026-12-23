@@ -257,7 +257,9 @@ class Structs:
             self.logger.info(f"Loading struct file '{filename}' with key-prefix '{key_prefix}'")
 
         # Read in item structs from ../source_dir/<filename>.yaml
-        struct_definitions = shyaml.yaml_load(os.path.join(source_dir, filename), ordered=True, ignore_notfound=True)
+        struct_definitions = shyaml.yaml_load(
+            os.path.join(source_dir, filename), ordered=True, ignore_notfound=True, text_names=True
+        )
 
         # if valid struct definition file etc/<filename>.yaml ist found
         if struct_definitions is not None:

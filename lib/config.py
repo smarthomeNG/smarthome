@@ -897,7 +897,7 @@ def parse_yaml(filename, config=None, addfilenames=False, parseitems=False, stru
     if config is None:
         config = collections.OrderedDict()
 
-    items, load_error = shyaml.yaml_load_with_error(filename, ordered=True)
+    items, load_error = shyaml.yaml_load_with_error(filename, ordered=True, text_names=True)
     if load_error:
         _report_item_file_error(load_error)
     if items is not None:

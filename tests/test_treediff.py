@@ -155,12 +155,12 @@ class TestChangedItems(_Base):
 
         self.assertEqual([('changed', 'b'), ('changed', 'm'), ('new', 'z')], self.summary())
 
-    def test_parsed_attribute_name_that_yaml_reads_as_a_bool_is_reported_as_text(self):
+    def test_attribute_name_that_yaml_1_1_reads_as_a_bool_is_reported_as_written(self):
         self.write_file('a', 'top:\n    type: foo\n')
         self.load()
         self.write_file('a', 'top:\n    type: foo\n    note: x\n    y: 1\n')
 
-        self.assertEqual(('True', 'note'), tuple(d.name for d in self.diff().changes[0].attributes))
+        self.assertEqual(('note', 'y'), tuple(d.name for d in self.diff().changes[0].attributes))
 
 
 class TestRemovedItems(_Base):

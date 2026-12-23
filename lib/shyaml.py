@@ -50,8 +50,9 @@ logger = logging.getLogger(__name__)
 try:
     from ruamel.yaml import YAML
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
-    from ruamel.yaml.constructor import SafeConstructor
-    from ruamel.yaml.representer import SafeRepresenter
+    from ruamel.yaml.constructor import RoundTripConstructor, SafeConstructor
+    from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
+    from ruamel.yaml.representer import RoundTripRepresenter, SafeRepresenter
 
     EDITING_ENABLED = True
 except ImportError:
@@ -80,19 +81,84 @@ def editing_is_enabled():
 
 
 MERGE_TAG = 'tag:yaml.org,2002:merge'
+STR_TAG = 'tag:yaml.org,2002:str'
+#: tag of a name in round trip loaded data that YAML would read as another type than string
+_NAME_TAG = '!shng-name'
 
 
-def _ordered_constructor(source):
+class _Name(str):
+    """Key of round trip loaded data that is a string in Python and is written back without quotes."""
+
+
+def _tag_names(node, tag):
+    """
+    Give the names in an item tree a string tag, so that ``y``, ``on`` or ``null`` load as written.
+
+    Names are the keys of all mappings reached through mappings only. Mappings in a list belong to an
+    attribute value (e.g. ``log_mapping``) and keep their typed keys.
+
+    :param node: root node of the document
+    :param tag: tag for the keys YAML would read as another type than string
+    """
+    pending = [node]
+    seen = set()
+    while pending:
+        mapping = pending.pop()
+        if not isinstance(mapping, MappingNode) or id(mapping) in seen:
+            continue
+        seen.add(id(mapping))
+        for key_node, value_node in mapping.value:
+            if key_node.tag == MERGE_TAG:
+                pending.extend(value_node.value if isinstance(value_node, SequenceNode) else [value_node])
+                continue
+            if isinstance(key_node, ScalarNode) and key_node.value and key_node.tag != STR_TAG:
+                key_node.tag = tag
+            pending.append(value_node)
+
+
+class _NameConstructor(SafeConstructor):
+    """Safe constructor that loads the names in an item tree as strings."""
+
+    def construct_document(self, node):
+        _tag_names(node, STR_TAG)
+        return super().construct_document(node)
+
+
+class _RoundtripNameConstructor(RoundTripConstructor):
+    """Round trip constructor that loads the names in an item tree as strings."""
+
+    def construct_document(self, node):
+        _tag_names(node, _NAME_TAG)
+        return super().construct_document(node)
+
+
+_RoundtripNameConstructor.add_constructor(_NAME_TAG, lambda constructor, node: _Name(node.value))
+
+
+class _RoundtripRepresenter(RoundTripRepresenter):
+    """Round trip representer that writes a ``_Name`` as it was read."""
+
+    def represent_name(self, data):
+        """Represent a name with the tag its unquoted text resolves to, which the emitter writes plain."""
+        text = str(data)
+        return self.represent_scalar(self.dumper.resolver.resolve(ScalarNode, text, (True, False)), text)
+
+
+_RoundtripRepresenter.add_representer(_Name, _RoundtripRepresenter.represent_name)
+
+
+def _ordered_constructor(source, base=SafeConstructor):
     """
     Build a safe constructor class that loads mappings as OrderedDict and logs a warning for every key
     defined twice in one mapping (the last definition wins).
 
     :param source: file name (or other label) shown in the warning
     :type source: str
+    :param base: safe constructor class to extend
     :return: constructor class
     """
 
-    class OrderedConstructor(SafeConstructor):
+    class OrderedConstructor(base):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self._checked_mappings = set()
@@ -126,16 +192,19 @@ def _ordered_constructor(source):
     return OrderedConstructor
 
 
-def _safe_yaml(ordered, source):
+def _safe_yaml(ordered, source, text_names=False):
     """
     Return a safe loader: plain dicts that reject duplicate keys, or (ordered) OrderedDicts that warn about them.
 
     :param ordered: load mappings as OrderedDict
     :param source: file name (or other label) shown in duplicate key warnings
+    :param text_names: load the names in an item tree as strings
     """
     yaml = YAML(typ='safe', pure=True)
+    base = _NameConstructor if text_names else SafeConstructor
+    yaml.Constructor = base
     if ordered:
-        yaml.Constructor = _ordered_constructor(source)
+        yaml.Constructor = _ordered_constructor(source, base)
         yaml.allow_duplicate_keys = True
     return yaml
 
@@ -151,7 +220,7 @@ def _explain_load_error(estr):
     return estr
 
 
-def yaml_load(filename, ordered=False, ignore_notfound=False):
+def yaml_load(filename, ordered=False, ignore_notfound=False, text_names=False):
     """
     Load contents of a configuration file into an dict/OrderedDict structure. The configuration file has to be a valid yaml file
 
@@ -159,14 +228,17 @@ def yaml_load(filename, ordered=False, ignore_notfound=False):
     :type filename: str
     :param ordered: load to an OrderedDict? Default=False
     :type ordered: bool
+    :param text_names: for item and struct files: load item and attribute names as strings, also those YAML
+        reads as another type (``y``, ``on``, ``null``); mappings in lists keep their typed keys
+    :type text_names: bool
 
     :return: configuration data loaded from the file (or None if an error occured)
     :rtype: Dict | OrderedDict | None
     """
-    return yaml_load_with_error(filename, ordered, ignore_notfound)[0]
+    return yaml_load_with_error(filename, ordered, ignore_notfound, text_names)[0]
 
 
-def yaml_load_with_error(filename, ordered=False, ignore_notfound=False):
+def yaml_load_with_error(filename, ordered=False, ignore_notfound=False, text_names=False):
     """
     Load a yaml file like yaml_load() and also return the load error
 
@@ -179,6 +251,9 @@ def yaml_load_with_error(filename, ordered=False, ignore_notfound=False):
     :type ordered: bool
     :param ignore_notfound: do not log a missing file
     :type ignore_notfound: bool
+    :param text_names: for item and struct files: load item and attribute names as strings, also those YAML
+        reads as another type (``y``, ``on``, ``null``); mappings in lists keep their typed keys
+    :type text_names: bool
 
     :return: configuration data loaded from the file (or None) and the error string ('' if there was none)
     :rtype: Dict | OrderedDict | None, str
@@ -194,7 +269,7 @@ def yaml_load_with_error(filename, ordered=False, ignore_notfound=False):
     try:
         with open(filename, 'r', encoding='utf-8-sig') as stream:
             sdata = stream.read()
-        y = _safe_yaml(ordered, filename).load(sdata)
+        y = _safe_yaml(ordered, filename, text_names).load(sdata)
     except Exception as e:
         estr = _explain_load_error(str(e))
         if '(line: ' in estr:
@@ -446,14 +521,18 @@ def yaml_exists(filename):
     return os.path.isfile(strip_yaml_extension(filename) + YAML_FILE)
 
 
-def _roundtrip_yaml(version=None):
+def _roundtrip_yaml(version=None, text_names=False):
     """
     Return a round trip loader/dumper: comments, key order, quotes and the YAML version of a file are kept;
     indentation is SmartHomeNG's (4 spaces, dashes below their key).
 
     :param version: YAML version to write ((1, 1) adds a '%YAML 1.1' directive), None for none
+    :param text_names: load the names in an item tree as strings
     """
     yaml = YAML(typ='rt')
+    yaml.Representer = _RoundtripRepresenter
+    if text_names:
+        yaml.Constructor = _RoundtripNameConstructor
     yaml.indent(mapping=_INDENT, sequence=_INDENT, offset=0)
     yaml.width = _ROUNDTRIP_WIDTH
     yaml.allow_unicode = True
@@ -463,7 +542,7 @@ def _roundtrip_yaml(version=None):
     return yaml
 
 
-def yaml_load_roundtrip(filename, raise_on_error=False):
+def yaml_load_roundtrip(filename, raise_on_error=False, text_names=False):
     """
     Load contents of a yaml file into an dict structure for editing (using Roundtrip Loader)
 
@@ -482,6 +561,9 @@ def yaml_load_roundtrip(filename, raise_on_error=False):
                             everything else in it. A file that does not
                             exist yields an empty mapping in both cases.
     :type raise_on_error: bool
+    :param text_names: for item and struct files: load item and attribute names as strings, also those YAML
+        reads as another type (``y``, ``on``, ``null``); mappings in lists keep their typed keys
+    :type text_names: bool
 
     :return: data structure loaded from file
     """
@@ -494,7 +576,7 @@ def yaml_load_roundtrip(filename, raise_on_error=False):
     try:
         with open(filename, 'r', encoding='utf-8-sig') as stream:
             sdata = stream.read()
-        yaml = _roundtrip_yaml()
+        yaml = _roundtrip_yaml(text_names=text_names)
         y = yaml.load(sdata)
         if isinstance(y, (CommentedMap, CommentedSeq)):
             setattr(y, _VERSION_ATTR, yaml.version)
@@ -669,7 +751,7 @@ class yamlfile:
         would make save() overwrite the rest of the file's contents with
         nothing.
         """
-        self.data = yaml_load_roundtrip(self.filename, raise_on_error=True)
+        self.data = yaml_load_roundtrip(self.filename, raise_on_error=True, text_names=True)
         if self.data is None:
             self.data = CommentedMap([])
 
