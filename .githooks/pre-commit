@@ -19,23 +19,7 @@ fi
 RUFF="${SHNG_DIR}/venvs/shng/bin/ruff"
 [ -x "$RUFF" ] || RUFF="ruff"
 
-# Staged Python files only (Added, Copied, Modified)
-STAGED=$(git diff --cached --name-only --diff-filter=ACM | grep '\.py$' || true)
-
-if [ -z "$STAGED" ]; then
-    exit 0
-fi
-
-# --force-exclude: ruff's [tool.ruff] exclude only applies during directory
-# discovery, not to explicit file paths (which is what xargs passes here) -
-# without it, staging a file under an excluded path (e.g. lib/env/) would
-# wrongly fail this gate.
-# --- Format (auto-apply + re-stage) ---
-echo "$STAGED" | xargs "$RUFF" format --force-exclude --quiet && echo 'Formatted.'
-echo "$STAGED" | xargs git add
-
-# --- Lint ---
-if ! echo "$STAGED" | xargs "$RUFF" check --force-exclude; then
+if ! "${SHNG_DIR}/.githooks/format-staged" "$RUFF"; then
     echo ""
     echo "==> COMMIT REJECTED: ruff found lint errors in staged files."
     echo ""

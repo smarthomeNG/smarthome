@@ -70,8 +70,8 @@ if $INSTALL_CORE; then
         exit 1
     fi
 
-    chmod +x "$SHNG_HOOKS_DIR/pre-commit" "$SHNG_HOOKS_DIR/pre-push"
-    CURRENT_HOOKS_PATH="$(git -C "$SHNG_DIR" config --get core.hooksPath)"
+    chmod +x "$SHNG_HOOKS_DIR/pre-commit" "$SHNG_HOOKS_DIR/pre-push" "$SHNG_HOOKS_DIR/format-staged"
+    CURRENT_HOOKS_PATH="$(git -C "$SHNG_DIR" config --get core.hooksPath || true)"
     if [ -n "$CURRENT_HOOKS_PATH" ] && [ "$CURRENT_HOOKS_PATH" != ".githooks" ]; then
         echo "  core.hooksPath is $CURRENT_HOOKS_PATH (custom) → kept; it must chain to .githooks"
     else
@@ -134,18 +134,10 @@ fi
 RUFF="${RUFF_BIN}"
 [ -x "\$RUFF" ] || RUFF="ruff"
 
-STAGED=\$(git diff --cached --name-only --diff-filter=ACM | grep '\.py\$' || true)
-
-if [ -z "\$STAGED" ]; then
-    exit 0
-fi
-
-# --force-exclude: ruff's [tool.ruff] exclude only applies during directory
-# discovery, not to explicit file paths (which is what xargs passes here).
-echo "\$STAGED" | xargs "\$RUFF" format --force-exclude --quiet && echo 'Formatted.'
-echo "\$STAGED" | xargs git add
-
-if ! echo "\$STAGED" | xargs "\$RUFF" check --force-exclude; then
+FORMAT_STAGED="${SHNG_DIR}/.githooks/format-staged"
+if [ ! -x "\$FORMAT_STAGED" ]; then
+    echo "WARNING: \$FORMAT_STAGED not found (shng checkout without it) - format and lint skipped"
+elif ! "\$FORMAT_STAGED" "\$RUFF"; then
     echo ""
     echo "==> COMMIT REJECTED: ruff found lint errors in staged files."
     echo ""

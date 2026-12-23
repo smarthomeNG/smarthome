@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# format-staged <ruff> — format and lint the staged content of Python files; run at the repository root.
+# Unstaged changes stay unstaged. Exit code 1 if ruff finds errors in the staged content.
+
+RUFF="$1"
+WORK="$(mktemp -d)" || exit 1
+trap 'rm -rf -- "$WORK"' EXIT
+
+# --force-exclude: ruff's exclude only applies during directory discovery, not to a file named explicitly
+
+# Write the formatted content of $FILE to the index, and merge the formatting into the working file
+format_file() {
+    "$RUFF" format --force-exclude --quiet --stdin-filename "$FILE" - <"$WORK/staged" >"$WORK/formatted" 2>/dev/null || return 0
+    cmp -s "$WORK/staged" "$WORK/formatted" && return 0
+
+    local new
+    new="$(git hash-object -w --no-filters "$WORK/formatted")" || exit 1
+    git update-index --cacheinfo "$MODE" "$new" "$FILE" || exit 1
+    echo "Formatted: $FILE"
+
+    [ -f "$FILE" ] && [ ! -L "$FILE" ] || return 0
+    git cat-file --filters --path="$FILE" "$BLOB" >"$WORK/base" || exit 1
+    git cat-file --filters --path="$FILE" "$new" >"$WORK/theirs" || exit 1
+    if git merge-file -p "$FILE" "$WORK/base" "$WORK/theirs" >"$WORK/merged" 2>/dev/null; then
+        cat "$WORK/merged" >"$FILE"
+    else
+        echo "    unstaged changes overlap the formatting, working file left as it is"
+    fi
+}
+
+STATUS=0
+git diff --cached --name-only -z --diff-filter=ACM >"$WORK/files" || exit 1
+while IFS= read -r -d '' FILE; do
+    [[ "$FILE" == *.py ]] || continue
+    read -r MODE BLOB _ < <(git --literal-pathspecs ls-files -s -- "$FILE")
+    [[ "$MODE" == 100* ]] || continue # no symlinks
+    git cat-file blob "$BLOB" >"$WORK/staged" || exit 1
+    format_file
+    git cat-file blob ":$FILE" | "$RUFF" check --force-exclude --quiet --stdin-filename "$FILE" - || STATUS=1
+done <"$WORK/files"
+exit $STATUS
