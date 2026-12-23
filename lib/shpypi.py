@@ -39,6 +39,7 @@ import fnmatch
 import datetime
 import time
 import re
+import subprocess
 
 # to be able to run first pypi check in commandline mode
 try:
@@ -453,7 +454,7 @@ class Shpypi:
         else:
             # print('> ' + command_line)
             pass
-        stdout, stderr = Utils.execute_subprocess(command_line)
+        returncode, stdout, stderr = self._run_install_command(command_line)
 
         # ToDo
         # create_directories is available in lib.smarthome.py but shpypi.py might be started prior to SH object creation
@@ -468,7 +469,7 @@ class Shpypi:
             pip_log_name = os.path.join(log_dir, 'pip3_error.log')
             with open(pip_log_name, 'w', encoding='utf8') as outfile:
                 outfile.write(stderr)
-            if '--user' in command_line and 'virtualenv' in stderr and '--user' in stderr:
+            if returncode != 0 and '--user' in command_line and 'virtualenv' in stderr and '--user' in stderr:
                 if logging:
                     try:
                         self.logger.notice(
@@ -490,13 +491,13 @@ class Shpypi:
                         + req_type_display
                         + ' requirements only to current virtual environment, please wait...'
                     )
-                stdout, stderr = Utils.execute_subprocess(pip_command + ' install -r ' + req_filepath)
+                returncode, stdout, stderr = self._run_install_command(pip_command + ' install -r ' + req_filepath)
         if logging:
             self.logger.debug("stdout = 'Output from PIP command:\n{}'".format(stdout))
         if not logging:
             print()
 
-        if stderr == '':
+        if returncode == 0:
             if logging:
                 try:
                     self.logger.notice(req_type_display + ' requirements installed')
@@ -509,26 +510,23 @@ class Shpypi:
             # print(stdout)
             return True
         else:
-            if stdout.find('Successfully installed') > -1:
-                # result on windows nt:
-                # WARNING: You are using pip version 19.2.3, however version 20.2.1 is available.
-                # You should consider upgrading via the 'python -m pip install --upgrade pip' command.
-                if (
-                    stderr.find('You should consider upgrading via') > -1
-                    or stderr.find('[notice] A new release of pip') > -1
-                ) and stderr.find('pip install --upgrade pip') > -1:
-                    # if logging:
-                    #    self.logger.warning(stderr)
-                    return True
-            # if stdout.find("[notice] A new release of pip") > -1:
-            #
             if logging:
                 self.logger.error(stderr)
             else:
-                # print('len(stderr)='+str(len(str(stderr))))
                 print('ERROR:')
                 print(stderr)
         return False
+
+    @staticmethod
+    def _run_install_command(command_line: str) -> tuple[int, str, str]:
+        """
+        Run a pip command line through the shell.
+
+        :param command_line: command to run
+        :return: exit code, output on stdout and output on stderr
+        """
+        result = subprocess.run(command_line, shell=True, capture_output=True, encoding='utf-8', errors='replace')
+        return result.returncode, result.stdout, result.stderr
 
     def parse_requirementsfile(self, file_path) -> dict:
         """
