@@ -303,41 +303,45 @@ def sanitize_items(ydata, filename=''):
     remove_invalid(ydata, filename)
 
 
+LIST_MERGE_MARKERS = ('merge*', 'merge_unique*')
+
 struct_merging_active = False
 struct_merge_lists = True
 special_listentry_found = False
 
 
+def join_marked_list(earlier: list, value: list) -> list:
+    """
+    Append the marked list *value* to the list *earlier*, without duplicates if the marker is ``merge_unique*``
+
+    :param earlier: list defined before, with or without a marker
+    :param value: list starting with one of the LIST_MERGE_MARKERS
+    :return: new list without a marker
+    """
+    joined = (earlier[1:] if earlier and earlier[0] in LIST_MERGE_MARKERS else earlier) + value[1:]
+    if value[0] == 'merge_unique*':
+        return [entry for index, entry in enumerate(joined) if entry not in joined[:index]]
+    return joined
+
+
 def merge_structlists(l1, l2, key=''):
+    """
+    Return the value of a list attribute that is defined twice
 
+    While a struct is merged, both values are joined. Otherwise *l2* wins, unless it starts with one of the
+    LIST_MERGE_MARKERS: then it is joined with the list *l1*. The result keeps the marker, as nested items are
+    merged once per level: two lists with the same marker are taken as already joined. Neither argument is changed.
+
+    :param l1: value already in the item tree
+    :param l2: value to be merged into the item tree
+    :param key: name of the attribute
+    """
     if not struct_merging_active:
-        global special_listentry_found
-        # merge* or merge_unique*
-        if (len(l1) > 0 and l1[0] == 'merge_unique*') and (len(l2) > 0 and l2[0] == 'merge_unique*'):
-            logger.debug(f'merge_structlists: merge_unique* l1={l1}, l2={l2}')
-            logger.debug(f"merge_structlists: both lists contains 'merge_unique*' - l1={l1}, l2={l2}, key={key}")
-            special_listentry_found = True
-            l1 = list(collections.OrderedDict.fromkeys(l1))
-            return l1
-
-        if (len(l1) > 0 and l1[0] == 'merge*') and (len(l2) > 0 and l2[0] == 'merge*'):
-            logger.debug(f'merge_structlists: merge* l1={l1}, l2={l2}')
-            logger.debug(f"merge_structlists: both lists contains 'merge*' - l1={l1}, l2={l2}, key={key}")
-            special_listentry_found = True
-            return l1
-
-        if len(l2) > 0 and l2[0] == 'merge*':
-            logger.debug(f'merge_structlists: l2 contains merge* l1={l1}, l2={l2}')
-            logger.debug(f"merge_structlists: list l2 contains 'merge*' - l1={l1}, l2={l2}, key={key}")
-            del l2[0]
-            l1 = ['merge*'] + l1 + l2
-            l2 = ['merge*'] + l2
-            return l1
-
-        if (len(l1) > 0 and l1[0] == 'merge*') or (len(l2) > 0 and l2[0] == 'merge*'):
-            logger.debug(f'merge_structlists: l1 or l2 contain merge* l1={l1}, l2={l2}')
-            # logger.warning(f"merge_structlists: a list contains 'merge*' - l1={l1}, l2={l2}, key={key}")
-            pass
+        if isinstance(l1, list) and isinstance(l2, list) and l2 and l2[0] in LIST_MERGE_MARKERS:
+            marker = l2[0]
+            logger.debug(f"merge_structlists: l2 contains '{marker}' - l1={l1}, l2={l2}, key={key}")
+            already_joined = bool(l1) and l1[0] == marker
+            return [marker] + join_marked_list(l1, l2[:1] if already_joined else l2)
         return l2  # Last wins
 
     if not struct_merge_lists:
@@ -388,6 +392,8 @@ def merge(source, destination, source_name='', dest_name='', filename='', add=No
         True
     """
 
+    global special_listentry_found
+
     if source.get('_filename', '') == 'test_struct':
         logger.info(
             f'merge {source.get("_filename", "")}: source={dict(source)}, destination={dict(destination)}, source_name={source_name}, dest_name={dest_name}'
@@ -406,6 +412,8 @@ def merge(source, destination, source_name='', dest_name='', filename='', add=No
                     merge(value, node, source_name, dest_name, add=add)
             else:
                 if isinstance(value, list) or isinstance(destination.get(key, None), list):
+                    if isinstance(value, list) and value and value[0] in LIST_MERGE_MARKERS:
+                        special_listentry_found = True
                     if destination.get(key, None) is None:
                         destination[key] = value
                     else:
@@ -679,12 +687,13 @@ def search_for_struct_in_items(items, struct_dict, config, source_name='', paren
 
 
 def remove_special_listentries(config, filename=''):
+    """Remove the LIST_MERGE_MARKERS from all lists of the item tree *config*."""
     for k, v in config.items():
         if isinstance(v, dict):
             remove_special_listentries(v, filename)
         else:
             if isinstance(v, list):
-                if len(v) > 0 and v[0] in ['merge*', 'merge_unique*']:
+                if len(v) > 0 and v[0] in LIST_MERGE_MARKERS:
                     # logger.warning(f"remove_special_listentries: a list={k} -> {v} - {filename}")
                     del v[0]
 

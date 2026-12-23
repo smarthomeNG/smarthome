@@ -138,6 +138,92 @@ class TestMerge(unittest.TestCase):
         self.assertEqual(result['first']['all_rows']['number'], '5')
 
 
+class TestListMergeMarkers(unittest.TestCase):
+    """The markers ``merge*`` and ``merge_unique*`` control the merging of lists, they never end up in the item tree."""
+
+    MARKERS = ('merge*', 'merge_unique*')
+
+    def _load(self, struct_dict=None, **files):
+        with tempfile.TemporaryDirectory() as items_dir:
+            for name, text in files.items():
+                with open(os.path.join(items_dir, name + '.yaml'), 'w') as fh:
+                    fh.write(text)
+            return config.parse_itemsdir(items_dir + os.sep, collections.OrderedDict(), struct_dict=struct_dict or {})
+
+    def test_list_of_a_top_level_item_is_continued_in_a_second_file(self):
+        tree = self._load(fa='a: {l: [one]}\n', fz="a: {l: ['merge*', two]}\n")
+
+        self.assertEqual(['one', 'two'], tree['a']['l'])
+
+    def test_list_of_a_top_level_item_is_continued_in_every_further_file(self):
+        tree = self._load(fa='a: {l: [one]}\n', fm="a: {l: ['merge*', two]}\n", fz="a: {l: ['merge*', three]}\n")
+
+        self.assertEqual(['one', 'two', 'three'], tree['a']['l'])
+
+    def test_list_of_a_nested_item_is_continued_in_every_further_file(self):
+        for text in ('a: {b: {l: [%s]}}\n', 'a: {b: {c: {l: [%s]}}}\n'):
+            with self.subTest(text=text):
+                tree = self._load(fa=text % 'one', fm=text % "'merge*', two", fz=text % "'merge*', three")
+                node = tree['a']['b']
+                self.assertEqual(['one', 'two', 'three'], node.get('c', node)['l'])
+
+    def test_marker_joins_the_list_of_a_nested_item_with_the_one_of_its_struct(self):
+        struct_dict = {'s': collections.OrderedDict(l=['from_struct'])}
+
+        tree = self._load(struct_dict, fa="a: {b: {l: ['merge*', one], struct: s}}\n")
+
+        self.assertEqual(['from_struct', 'one'], tree['a']['b']['l'])
+
+    def test_marked_list_before_the_struct_of_the_parent_comes_first(self):
+        struct_dict = {'s': collections.OrderedDict(b=collections.OrderedDict(l='from_struct'))}
+
+        tree = self._load(struct_dict, fa="a: {b: {l: ['merge*', one]}, struct: s}\n")
+
+        self.assertEqual(['one', 'from_struct'], tree['a']['b']['l'])
+
+    def test_unique_marker_joins_lists_without_duplicates(self):
+        struct_dict = {'s': collections.OrderedDict(l=['x', 'y'])}
+        for text in ('a: {%s}\n', 'a: {b: {%s}}\n', 'a: {b: {c: {%s}}}\n'):
+            with self.subTest(text=text):
+                with_struct = self._load(struct_dict, fa=text % "l: ['merge_unique*', y, z], struct: s")
+                in_files = self._load(
+                    fa=text % 'l: [x, y]',
+                    fm=text % "l: ['merge_unique*', y, z]",
+                    fz=text % "l: ['merge_unique*', x, w]",
+                )
+                for tree, expected in ((with_struct, ['x', 'y', 'z']), (in_files, ['x', 'y', 'z', 'w'])):
+                    node = tree['a']
+                    while 'l' not in node:
+                        node = node.get('b') or node['c']
+                    self.assertEqual(expected, node['l'])
+
+    def test_unique_list_before_the_struct_of_the_parent_comes_first(self):
+        struct_dict = {'s': collections.OrderedDict(b=collections.OrderedDict(l=['x', 'y']))}
+
+        tree = self._load(struct_dict, fa="a: {b: {l: ['merge_unique*', y, z]}, struct: s}\n")
+
+        self.assertEqual(['y', 'z', 'x'], tree['a']['b']['l'])
+
+    def test_unmarked_list_of_a_nested_item_replaces_the_earlier_one(self):
+        tree = self._load(fa='a: {b: {l: [one]}}\n', fz='a: {b: {l: [two]}}\n')
+
+        self.assertEqual(['two'], tree['a']['b']['l'])
+
+    def test_marker_without_an_earlier_list_is_removed(self):
+        for marker in self.MARKERS:
+            for text in ("a: {l: ['%s', one]}\n", "a: {b: {l: ['%s', one]}}\n"):
+                with self.subTest(marker=marker, text=text):
+                    tree = self._load(fa=text % marker)
+                    self.assertEqual(['one'], tree['a'].get('b', tree['a'])['l'])
+
+    def test_marker_joins_the_list_of_a_top_level_item_with_the_one_of_its_struct(self):
+        struct_dict = {'s': collections.OrderedDict(l=['from_struct'])}
+
+        tree = self._load(struct_dict, fa="a: {l: ['merge*', one], struct: s}\n")
+
+        self.assertEqual(['from_struct', 'one'], tree['a']['l'])
+
+
 # ===========================================================================
 # merge_structlists
 # ===========================================================================

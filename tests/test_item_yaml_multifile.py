@@ -335,6 +335,38 @@ class TestEditSpanningItem(_SpanningBase):
         self.assertEqual(['one', 'two'], self._config()['my_list'])
         self._edit({'type': 'num', 'my_list': ['one', 'three']})
 
+    def test_continued_list_of_a_nested_item_is_edited_and_copied_as_one_list(self):
+        self.load(
+            fa='p:\n    a:\n        my_list:\n        - one\n',
+            fz="p:\n    a:\n        my_list:\n        - 'merge*'\n        - two\n",
+        )
+
+        self.assertEqual(['one', 'two'], self.items.get_source_config('p.a')['my_list'])
+        self.items.copy_item(self.items.return_item('p.a'), 'p.q')
+        self.assertEqual(['one', 'two'], self.items.get_source_config('p.q')['my_list'])
+        self._edit({'my_list': ['one', 'three']}, path='p.a')
+
+    def test_list_continued_with_the_unique_marker_has_no_duplicates(self):
+        self.load(
+            fa='a:\n    my_list:\n    - one\n    - two\n',
+            fz="a:\n    my_list:\n    - 'merge_unique*'\n    - two\n    - three\n",
+        )
+
+        self.assertEqual(['one', 'two', 'three'], self.items.get_source_config('a')['my_list'])
+        self.assertEqual(['one', 'two', 'three'], self._config()['my_list'])
+        self._edit({'my_list': ['one', 'four']})
+
+    def test_list_marked_in_every_file_keeps_its_marker(self):
+        self.load(
+            fa="p:\n    a:\n        my_list:\n        - 'merge*'\n        - one\n",
+            fz="p:\n    a:\n        my_list:\n        - 'merge*'\n        - two\n",
+        )
+
+        self.assertEqual(['merge*', 'one', 'two'], self._config('p.a')['my_list'])
+        self.items.edit_item(self.items.return_item('p.a'), {'my_list': ['merge*', 'one', 'three']})
+        self._reload()
+        self.assertEqual(['one', 'three'], self.items.get_source_config('p.a')['my_list'])
+
     def test_unparsable_other_file_does_not_block_the_edit(self):
         self.load(fa='a:\n    type: num\n', fz='a: [\n')
 

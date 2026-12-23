@@ -1091,8 +1091,6 @@ class Items:
         """
         Merge the attributes of the mappings defining one item, without its child items, like lib.config.merge()
 
-        The last definition of an attribute wins; a list starting with ``merge*`` is appended to an earlier list.
-
         :param nodes: the mappings, in the order in which their files are loaded
         :return: independent copy of the merged attributes
         """
@@ -1108,9 +1106,19 @@ class Items:
 
     @staticmethod
     def _effective_value(earlier: object, value: object) -> object:
-        """Return what *value* gives after a definition *earlier* of the same attribute in a file loaded before."""
-        if isinstance(earlier, list) and isinstance(value, list) and value and value[0] == 'merge*':
-            return [entry for entry in earlier if entry != 'merge*'] + value[1:]
+        """
+        Return what *value* gives after a definition *earlier* of the same attribute in a file loaded before
+
+        The last definition wins, but a list starting with one of the LIST_MERGE_MARKERS is joined with an earlier
+        list. The result only starts with a marker if *earlier* does, which then still joins it with the list of
+        a struct.
+        """
+        markers = lib.config.LIST_MERGE_MARKERS
+        if isinstance(earlier, list) and isinstance(value, list) and value and value[0] in markers:
+            joined = lib.config.join_marked_list(earlier, value)
+            if earlier and earlier[0] in markers:
+                return ['merge_unique*' if 'merge_unique*' in (earlier[0], value[0]) else 'merge*'] + joined
+            return joined
         return value
 
     @staticmethod
@@ -1168,7 +1176,7 @@ class Items:
         Write the edited attributes of a persisted item to the yaml files that define it
 
         A changed attribute is written to the file whose definition is effective, a removed one is removed
-        from every file. A new attribute goes to the item's _main_file(). Child items and files without a
+        from every file. A changed list starting with a merge marker stays in that file only. A new attribute goes to the item's _main_file(). Child items and files without a
         change are left alone.
 
         :param path: full path of the item
@@ -1202,6 +1210,11 @@ class Items:
             name = definitions.get(key, main_file)
             nodes[name][key] = value
             changed_files.add(name)
+            if isinstance(value, list) and value and value[0] in lib.config.LIST_MERGE_MARKERS:
+                # a marked list would be appended to the definitions it replaces
+                for other in [other for other in nodes if other != name and key in nodes[other]]:
+                    del nodes[other][key]
+                    changed_files.add(other)
 
         for name in nodes:
             if name in changed_files:
