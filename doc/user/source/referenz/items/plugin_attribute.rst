@@ -24,7 +24,7 @@ Beispiele für Kürzel, die kennzeichnen zu welchem Plugin die jeweiligen Attrib
 +-----------------+------------------+-----------------------------------------------------------+
 | hm\_            | homematic        | hm_address, hm_function                                   |
 +-----------------+------------------+-----------------------------------------------------------+
-| sv\_            | visu_smartvisu   | sv_page, sv_img, sv_nav_aside, sv_nav_aside2, sv_widget   |
+| sv\_            | smartvisu        | sv_page, sv_img, sv_nav_aside, sv_nav_aside2, sv_widget   |
 +-----------------+------------------+-----------------------------------------------------------+
 | hue\_           | hue              | hue_lamp_id, hue_lamp_type, hue_listen, hue_send          |
 +-----------------+------------------+-----------------------------------------------------------+

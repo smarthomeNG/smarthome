@@ -44,7 +44,6 @@ in den smartVISU-Seiten verwendet wird.
 Einbindung von Widgets in Plugins
 ---------------------------------
 
-Für Plugin Entwickler, die Widgets mit ihren Plugins ausliefern wollen, is die Lektüre der
-`Entwickler Dokumentation des smartvisu Plugins <../../developer/plugins/visu_smartvisu/developer_doc>`_
-empfohlen.
+Für Plugin Entwickler, die Widgets mit ihren Plugins ausliefern wollen, ist die Lektüre der Seite
+:doc:`plugin_widgets` empfohlen.
 

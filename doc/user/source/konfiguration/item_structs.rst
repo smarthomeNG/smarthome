@@ -31,8 +31,8 @@ Demzufolge können die Item-Struktur-Templates an zwei verschiedenen Stellen def
 
 
 Um eine doppelte Namensvergabe zu vermeiden, wird bei der Nutzung den structs, die in Plugins definiert wurden, der
-Name des Plugins vorangestellt; bei structs, die vom Nutzer definiert wurden, wird "my." und der Name der Datei vorangestellt. Wenn z.B. die struct **weather** genutzt werden soll, die im Plugin **darksky**
-definiert wurde, so muss als Referenz **darksky.weather** angegeben werden. Für die struct **weather*, die vom Nutzer in der Datei ``etc/structs/lightsky.yaml`` definiert wurde, muss **my.lightsky.weather** als Referenz
+Name des Plugins vorangestellt; bei structs, die vom Nutzer definiert wurden, wird "my." und der Name der Datei vorangestellt. Wenn z.B. die struct **weather** genutzt werden soll, die im Plugin **piratewthr**
+definiert wurde, so muss als Referenz **piratewthr.weather** angegeben werden. Für die struct **weather*, die vom Nutzer in der Datei ``etc/structs/lightsky.yaml`` definiert wurde, muss **my.lightsky.weather** als Referenz
 angegeben werden.
 
 Eine Übersicht der zur Verfügung stehenden structs kann in der Admin GUI unter **Items/Struktur** Templates eingesehen werden.
@@ -87,7 +87,7 @@ struct-Templates in Plugins
 Anwendung
 ---------
 
-Das folgende Beispiel verdeutlicht das Vorgehen am Wettervorhersage-Plugin **darksky**:
+Das folgende Beispiel verdeutlicht das Vorgehen am Wettervorhersage-Plugin **piratewthr**:
 
 Ohne Template muss man in den Items einen ganzen Teilbaum selbst eintragen (hier unter **aussen.mein_wetter**):
 
@@ -95,24 +95,25 @@ Ohne Template muss man in den Items einen ganzen Teilbaum selbst eintragen (hier
 
     aussen:
         mein_wetter:
-            latitude:
-                type: num
-                ds_matchstring: latitude
-            longitude:
-                type: num
-                ds_matchstring: longitude
-            timezone:
-                type: str
-                ds_matchstring: timezone
-            currently:
-                time:
+            locals:
+                lat:
                     type: num
-                    ds_matchstring: currently/time
+                    pw_matchstring: latitude
+                lon:
+                    type: num
+                    pw_matchstring: longitude
+                timezone:
+                    type: str
+                    pw_matchstring: timezone
+            currently:
+                time_epoch:
+                    type: num
+                    pw_matchstring: currently/time
 
             ...
 
 
-Das Plugin **darksky** bringt ein Template mit dem Namen **weather** mit, welcher mit **darksky.weather** angesprochen werden kann.
+Das Plugin **piratewthr** bringt ein Template mit dem Namen **weather** mit, welcher mit **piratewthr.weather** angesprochen werden kann.
 
 Um die ganzen Items für die Wettervorhersage anzulegen, muss nur noch für das Item **mein_wetter** das Attribut **struct** gesetzt werden:
 
@@ -121,10 +122,10 @@ Um die ganzen Items für die Wettervorhersage anzulegen, muss nur noch für das 
 
     outside:
         local_weather:
-            struct: darksky.weather
+            struct: piratewthr.weather
 
 
-Wenn das Plugin darksky konfiguriert ist, kann man in der Administrationsoberfläche die gesamten Items, die zum Wetterbericht gehören, sehen.
+Wenn das Plugin piratewthr konfiguriert ist, kann man in der Administrationsoberfläche die gesamten Items, die zum Wetterbericht gehören, sehen.
 
 
 Multi-Instance Unterstützung
@@ -134,20 +135,21 @@ Wenn mehrere Instanzen eines Plugins verwendet werden, so muss (wie zu erwarten)
 referenziert, das Attribute **instance** angegeben werden.
 
 In der Definition der **structs** in den Multi-Instance fähigen Plugins wird vom Plugin Autor an Stelle des aktuellen
-Instance Namen das Wort **instance** als Platzhalter angegeben (wie im folgenden Beispiel beim Attribut **ds_matchstring**:
+Instance Namen das Wort **instance** als Platzhalter angegeben (wie im folgenden Beispiel beim Attribut **pw_matchstring**:
 
 .. code-block:: yaml
-    :caption: plugins/darksky/plugin.yaml
+    :caption: plugins/piratewthr/plugin.yaml
 
     ...
 
     item_structs:
         weather:
-            name: Weather report from darksky.net
+            name: Complete weather report from pirateweather.net
 
-            latitude:
-                type: num
-                ds_matchstring@instance: latitude
+            locals:
+                lat:
+                    type: num
+                    pw_matchstring@instance: latitude
 
             ...
 
@@ -162,11 +164,11 @@ In der Definition der Items bestehen zwei Möglichkeiten einer **struct** die **
 
     ...:
         weather_home:
-            struct: darksky.weather
+            struct: piratewthr.weather
             instance: home
 
         weather_summer_residence:
-            struct: darksky.weather
+            struct: piratewthr.weather
             instance: summer_residence
 
 Diese Angabe (**instance: \<instance>**) ersetzt den Platzhalter **@instance** in den Attributen des Templates.
@@ -181,10 +183,10 @@ Attribut wird dann über das geerbte **instance** der Instanz zugeordnet.
     :caption: items/item.yaml
 
         weather_home:
-            struct: darksky.weather@home
+            struct: piratewthr.weather@home
 
         weather_summer_residence:
-            struct: darksky.weather@summer_residence
+            struct: piratewthr.weather@summer_residence
 
 
 .. note::

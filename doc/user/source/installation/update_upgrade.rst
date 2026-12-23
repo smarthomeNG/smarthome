@@ -128,8 +128,8 @@ SmartHomeNG v3.0. Alle anderen Änderungen gelten unabhängig davon.
 Plugins
 -------
 
-Die Plugins darksky, deebot_ozmo, harmony, roomba_980 und zwave funktionieren nicht mehr, die Plugins influxdb und
-influxdb2 sind veraltet. Ersatz und Alternativen nennen die
+Die Plugins darksky, deebot_ozmo, harmony, roomba_980 und zwave funktionieren nicht mehr und sind ab Release 2.1 nicht
+mehr enthalten, die Plugins influxdb und influxdb2 sind veraltet. Ersatz und Alternativen nennen die
 :ref:`Release Notes <releasenotes_2_0_0_outdated_plugins>`.
 
 

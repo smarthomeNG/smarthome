@@ -174,7 +174,7 @@ Die Auflösung zu absoluten Referenzen soll/muss in der **parse_item** Methode d
 Beispiel
 --------
 
-Im Attribut **sv_widget** des Plugins **visu_smartvisu** sind eine oder mehrere Item-Referenzen
+Im Attribut **sv_widget** des Plugins **smartvisu** sind eine oder mehrere Item-Referenzen
 enthalten.
 
 .. code-block:: yaml

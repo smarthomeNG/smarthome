@@ -352,14 +352,13 @@ SmartHomeNG Instanz zugegriffen werden kann.
        update: True
        #hashed_password: 123456789abcdef123456789abcdef123456789abcdef
 
-   # Bereitstellung eines Websockets zur Kommunikation zwischen SmartVISU und SmartHomeNG
-   websocket:
-       plugin_name: visu_websocket
-       #ip: 0.0.0.0
-       #port: 2424
-       #tls: no
-       #wsproto: 4
-       #acl: rw
+   # Unterstützung der smartVISU
+   smartvisu_pages:
+       plugin_name: smartvisu
+       smartvisu_dir: /var/www/html/smartvisu
+       #generate_pages: False
+       #default_acl: rw
+       #handle_widgets: True
 
    database:
        plugin_name: database
@@ -423,7 +422,8 @@ module.yaml
 -----------
 
 In dieser Datei sind Module konfiguriert, die von Plugins benötigt werden aber dennoch nicht zur Kernfunktionalität von SmartHomeNG gehören.
-Für die Grundkonfiguration ist dies das http Modul, das z.B. vom Admin Interface genutzt wird.
+Für die Grundkonfiguration sind dies das http Modul, das z.B. vom Admin Interface genutzt wird, das admin Modul und
+das websocket Modul, über das die smartVISU mit SmartHomeNG kommuniziert.
 
 Auch hier ist kein Handlungsbedarf, die Beschreibung ist ebenfalls der Vollständigkeit halber enthalten.
 

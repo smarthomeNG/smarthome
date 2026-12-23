@@ -70,7 +70,8 @@ Plugins *(decided)*: a plugin with `state: deprecated` (replaced by something el
 (does not work anymore, e.g. its library supports no Python version SmartHomeNG runs on) is still
 loaded with a logged warning and removed from the plugins repository with the minor or major release
 that follows the first release shipping it in that state (e.g. defunct in 2.0, removed in 2.1), so users
-get one release to adjust their configuration.
+get one release to adjust their configuration. Deprecated plugins move to the plugins-archive repository,
+defunct plugins are deleted (earlier releases still contain them).
 
 ### Announced removals for 3.0
 

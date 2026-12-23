@@ -330,9 +330,12 @@ Notes:
 - `SDPCommandStr` adds `request_method`, `params`, `headers`, `data`,
   `cookies`, `files` from `template_vars` (parameters or runtime values) to
   every `data_dict` — that is how HTTP devices get headers or POST bodies.
-- Tuple values in `params` are `eval()`ed with the item value spliced in.
-  Anything that can write the item can inject code; see the warning in
-  `dev/sample_smartdevice_plugin/commands.py`.
+- The first element of a tuple in `params` is evaluated as a Python
+  expression. The placeholder (`{VALUE}`, for `SDPCommandViessmann` `VAL`)
+  stands for the item value, inside a string literal for `str(value)`. The
+  value is passed as data and never evaluated as code. Core versions before
+  2.1.0 insert it as text into the expression: with those, anything that can
+  write the item can inject code.
 
 ## 7. Datatypes
 

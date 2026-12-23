@@ -37,7 +37,7 @@ Die folgenden Parameter können für eine Logik in der Konfigurationsdatei im Ve
 |                  | angegeben wurde. Die Priorität sollte zwischen **1** und **5** liegen. Falls der Parameter    |
 |                  | nicht angegeben wird, wird die Standardpriorität **3** verwendet.                             |
 +------------------+-----------------------------------------------------------------------------------------------+
-| visu_acl         | **Optional**: Dieser Parameter wird durch das Plugin **visu_websocket**                       |
+| visu_acl         | **Optional**: Dieser Parameter wird durch das Modul **websocket**                             |
 |                  | implementiert. Wenn dieser Parameter auf **True** gesetzt wird, kann die Logik                |
 |                  | von einer Visualisierung aus (z.B. smartVISU) ausgelöst werden.                               |
 +------------------+-----------------------------------------------------------------------------------------------+

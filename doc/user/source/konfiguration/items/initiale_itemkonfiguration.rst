@@ -130,18 +130,25 @@ Ein solches Schema hat den Vorteil, dass man mit
 beispielsweise um eine Logik auszulösen.
 
 Möchte man nun das Beispiel erweitern um z.B. mit der SmartVISU die Lampe zu schalten,
-muss man zunächst das Plugin **visu_websocket** in der ``etc/plugin.yaml``
-durch folgenden Eintrag aktivieren:
+müssen zunächst das Modul **websocket** und das Plugin **smartvisu** aktiviert sein:
 
 .. code-block:: yaml
+   :caption: etc/module.yaml
 
-   visu:
-       plugin_name: visu_websocket
+   websocket:
+       module_name: websocket
 
+.. code-block:: yaml
+   :caption: etc/plugin.yaml
+
+   smartvisu:
+       plugin_name: smartvisu
+
+Weitere Parameter sind unter :doc:`/visualisierung/konfiguration_smartvisu` beschrieben.
 
 Bei den Items ist das Schlüsselwort **visu_acl** zu ergänzen mit der Berechtigungsebene für den Websocket.
 Im Falle der Lampe wäre das **rw** für einen Read/Write also Lese und Schreibzugriff auf
-das Item durch das visu_websocket Plugin.
+das Item durch die Visualisierung.
 
 .. code-block:: yaml
 

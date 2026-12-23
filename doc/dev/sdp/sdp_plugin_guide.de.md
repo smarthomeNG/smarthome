@@ -341,9 +341,12 @@ Hinweise:
 - `SDPCommandStr` fügt `request_method`, `params`, `headers`, `data`,
   `cookies`, `files` aus `template_vars` (Parameter oder Laufzeitwerte) jedem
   `data_dict` hinzu — so bekommen HTTP-Geräte Header oder POST-Bodies.
-- Tupelwerte in `params` werden mit eingesetztem Item-Wert per `eval()`
-  ausgeführt. Alles, was das Item beschreiben kann, kann Code einschleusen;
-  siehe die Warnung in `dev/sample_smartdevice_plugin/commands.py`.
+- Das erste Element eines Tupels in `params` wird als Python-Ausdruck
+  ausgewertet. Der Platzhalter (`{VALUE}`, bei `SDPCommandViessmann` `VAL`)
+  steht für den Item-Wert, innerhalb eines Stringliterals für `str(wert)`.
+  Der Wert wird als Daten übergeben und nie als Code ausgewertet.
+  Core-Versionen vor 2.1.0 setzen ihn als Text in den Ausdruck ein: Dort kann
+  alles, was das Item beschreiben kann, Code einschleusen.
 
 ## 7. Datentypen
 
