@@ -584,12 +584,16 @@ class SmartPlugin(SmartObject, Utils):
         - mode 'start' compares the shorter string with the beginning of longer string
         - mode 'end' compares the shorter string with the end of longer string
 
+        Values which are not both strings (e.g. None for a missing value) have to be equal.
+
         :param s1: First string to compare
         :param s2: Second string to compare
         :param mode: Compare mode ('start', 'end') for comparing strings of different length
         :return: True if strings match, False otherwise
         :rtype: bool
         """
+        if not (isinstance(s1, str) and isinstance(s2, str)):
+            return s1 == s2
         if mode == 'end':
             if len(s1) > len(s2):
                 return s1.endswith(s2)

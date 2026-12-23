@@ -2790,8 +2790,5 @@ class Items:
         :param attribute_name: Name of the attribute
         :return:               Type of the attribute's value or None
         """
-        meta = self.plugin_attributes.get(attribute_name.lower, None)
-        if meta is None:
-            return None
-        else:
-            return meta['type']
+        attribute = self.plugin_attributes.get(attribute_name.lower())
+        return None if attribute is None else attribute['meta'].get('type')

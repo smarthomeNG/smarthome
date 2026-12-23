@@ -390,6 +390,11 @@ class TestItemsPluginAttributes(_ItemsTestBase):
     def test_unknown_attr_not_found(self):
         self.assertFalse(self.sh.items.plugin_attribute_exists('nonexistent_attr'))
 
+    def test_get_plugin_attribute_type(self):
+        self.sh.items.add_plugin_attribute('myplugin', 'typed_attr', {'type': 'num'})
+        self.assertEqual(self.sh.items.get_plugin_attribute_type('Typed_Attr'), 'num')
+        self.assertIsNone(self.sh.items.get_plugin_attribute_type('unknown_attr'))
+
     def test_add_plugin_attribute_prefix(self):
         prefix = {'type': 'str'}
         self.sh.items.add_plugin_attribute_prefix('myplugin', 'my_prefix_', prefix)

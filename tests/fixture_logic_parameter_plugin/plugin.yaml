@@ -1,0 +1,19 @@
+# Metadata for the test-only fixture plugin used by tests/test_plugin_logic_parameters.py
+plugin:
+    type: system
+    description:
+        de: 'Test-Fixture mit Logik-Parametern'
+        en: 'Test fixture with logic parameters'
+    version: 1.0.0
+    multi_instance: False
+    classname: LogicParameterPlugin
+
+parameters: NONE
+
+logic_parameters:
+    fixture_listen:
+        type: str
+        description:
+            de: 'Test'
+            en: 'Test'
+    fixture_undefined:

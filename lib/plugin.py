@@ -168,20 +168,6 @@ class Plugins:
         del _conf  # clean up
         os.chdir((self._sh._base_dir))
 
-        # Tests für logic-Parameter Metadaten
-        self.logic_parameters = {}
-
-        for i in range(0, len(self._plugins) - 1):
-            if self._plugins[i]._metadata.logic_parameters is not None:
-                for param in self._plugins[i]._metadata.logic_parameters:
-                    logger.debug(
-                        f"Plugins.__init__: Plugin '{self._plugins[i]._shortname}' logic_param '{param}' = {json.loads(json.dumps(self._plugins[i]._metadata.logic_parameters[param]))}"
-                    )
-                    self.logic_parameters[param] = json.loads(
-                        json.dumps(self._plugins[i]._metadata.logic_parameters[param])
-                    )
-                    self.logic_parameters[param]['plugin'] = self._plugins[i]._shortname
-
     def _get_pluginname_and_metadata(self, plg_section, plg_conf):
         """
         Return the actual plugin name and the metadata instance
@@ -545,15 +531,19 @@ class Plugins:
 
     def get_logic_parameters(self):
         """
-        Returns the list of all logic parameter definitions of all configured/loaded plugins
+        Returns the definitions of all logic parameters of all loaded plugins
 
-        :return:
+        :return: definitions sorted by parameter name, with the name of the plugin as additional key ``plugin``
+        :rtype: collections.OrderedDict
         """
-        paramdict = collections.OrderedDict(sorted(self.logic_parameters.items()))
-        for p in paramdict:
-            logger.debug(f'Plugins.get_logic_parameters(): {p} = {paramdict[p]}')
+        logic_parameters = {}
+        for plugin in self._plugins:
+            for param, definition in (plugin._metadata.logic_parameters or {}).items():
+                logic_parameters[param] = json.loads(json.dumps(definition or {}))
+                logic_parameters[param]['plugin'] = plugin.get_shortname()
+                logger.debug(f'Plugins.get_logic_parameters(): {param} = {logic_parameters[param]}')
 
-        return paramdict
+        return collections.OrderedDict(sorted(logic_parameters.items()))
 
     def load_plugin(self, configname: str, conf: dict) -> bool:
         """
