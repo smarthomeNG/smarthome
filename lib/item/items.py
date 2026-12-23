@@ -73,6 +73,7 @@ from lib.constants import (
     PLUGIN_REMOVE_ITEM,
     PLUGIN_RENAME_ITEM,
 )
+from lib.item._internal._autotimer import check_crontab
 from lib.item._internal._instance import inheriting_descendants, refresh_inherited_instance
 from lib.item._internal._lifecycle import (
     _detach_from_other_items_triggers,
@@ -80,7 +81,7 @@ from lib.item._internal._lifecycle import (
     _stop_fading,
     bind_to_plugins,
 )
-from lib.item._internal._parsing import check_item_name_collision, wire_incoming_triggers
+from lib.item._internal._parsing import check_item_name_collision, refresh_magic_eval, wire_incoming_triggers
 from lib.item._internal._pathresolution import get_absolutepath, split_destitem_from_value
 from lib.item._internal._treediff import (
     AttrValue,
@@ -619,6 +620,10 @@ class Items:
         reference unexpanded, so it stays in sync if the struct
         definition itself changes before the next restart.
 
+        A failed creation leaves nothing behind: the item and its children
+        are removed again and the YAML file, which is written last, is not
+        changed. Parents created by *create_missing_parents* stay.
+
         :param path: Full path of the item to create
         :param config: Attribute configuration dict for the item
         :param parent: Item under which to create this item; None to
@@ -650,6 +655,8 @@ class Items:
                  leave the requested item never created but reported as if
                  the failure were about *path* itself.
         :rtype: Item or None
+        :raises ValueError: the parent is missing, *config* is invalid, an
+                 item fails to initialize or the yaml file cannot hold it
         """
         if parent is None:
             parent_path, sep, _leaf = path.rpartition('.')
@@ -670,25 +677,66 @@ class Items:
         item_config = config
         if persist:
             filename = shyaml.strip_yaml_extension(filename or self._sh._created_items_file)
+            self._check_persistable(filename, path)
             item_config = copy.deepcopy(config)
             # _add_filenames_to_config() sets '_filename' on dict *values* of
             # its argument, recursively - wrap item_config so it (and every
             # nested child config) gets the key too, not just grandchildren.
             lib.config._add_filenames_to_config({'_': item_config}, filename)
-            self._write_to_yaml_file(filename, path, config)
 
-        if _config_has_struct_ref(item_config):
-            item_config = self._expand_struct_refs(path, item_config)
+        items_before = dict(self.__item_dict)
+        try:
+            try:
+                if _config_has_struct_ref(item_config):
+                    item_config = self._expand_struct_refs(path, item_config)
+                item = self._construct_and_link(path, item_config, parent=parent)
+            except Exception as e:
+                raise ValueError(f"Item '{path}' cannot be created: {e}") from e
+            if item is None:
+                return None
 
-        item = self._construct_and_link(path, item_config, parent=parent)
-        if item is None:
-            return None
-
-        errors = self._init_items(_flatten_with_children(item))
-        if errors:
-            raise ValueError('; '.join(f"Item '{error.path}': {error.message}" for error in errors))
+            errors = self._init_items(_flatten_with_children(item))
+            if errors:
+                raise ValueError('; '.join(f"Item '{error.path}': {error.message}" for error in errors))
+            if persist:
+                # a plugin may have created child items while parsing the new item
+                saved_config = self._preserve_existing_children(filename, path, config, live_only=True)
+                self._write_to_yaml_file(filename, path, saved_config)
+        except Exception:
+            self._discard_new_items(path, items_before)
+            raise
 
         return item
+
+    def _discard_new_items(self, root_path: str, items_before: Mapping[str, Item]) -> None:
+        """
+        Remove the items a failed creation has added so far; plugins using them are started again
+
+        :param root_path: path of the item that could not be created
+        :param items_before: the items by path as they were before the creation
+        """
+        new_items = {
+            path: item
+            for path, item in self.__item_dict.items()
+            if (path == root_path or path.startswith(root_path + '.')) and items_before.get(path) is not item
+        }
+        if not new_items:
+            return
+        running_plugins = [
+            p for p in next(iter(new_items.values())).plugins.return_plugins() if getattr(p, 'alive', False)
+        ]
+        try:
+            for path, item in new_items.items():
+                if path in items_before:
+                    self.__item_dict[path] = items_before[path]
+                else:
+                    del self.__item_dict[path]
+                    self.__items.remove(path)
+                item.remove()
+        finally:
+            self._resume_plugins(running_plugins, 'a failed item creation')
+        for item in self.return_items():
+            refresh_magic_eval(item, self)
 
     def _expand_struct_refs(self, path, config):
         """
@@ -954,7 +1002,7 @@ class Items:
         if node is not None and not yf.setvalue(path, node):
             raise ValueError(f"Item '{path}' cannot be persisted to '{filename}.yaml': an ancestor is not an item")
 
-    def _preserve_existing_children(self, filename, path, config):
+    def _preserve_existing_children(self, filename, path, config, live_only=False):
         """
         Return a copy of *config* with any child-item entries (dict-valued
         keys) from the EXISTING persisted file at *path* merged in.
@@ -967,6 +1015,7 @@ class Items:
         :param filename: Basename (without extension) of the target file
         :param path: Full dotted path *config* is about to be written to
         :param config: New attribute configuration dict (no children)
+        :param live_only: Skip entries that are no item in the live tree
         :type filename: str
         :type path: str
         :type config: dict
@@ -982,7 +1031,8 @@ class Items:
         merged = dict(config)
         for key, value in existing.items():
             if isinstance(value, dict) and key not in merged:
-                merged[key] = value
+                if not live_only or self.return_item(f'{path}.{key}') is not None:
+                    merged[key] = value
         return merged
 
     def add_item(self, path, item):
@@ -1049,6 +1099,99 @@ class Items:
             if notify_plugins:
                 bind_to_plugins(child)
 
+    def _parse_edited_config(self, item: Item, config: Mapping[str, object]) -> dict[str, object]:
+        """
+        Parse and check the new config of an item without changing the item
+
+        :param item: the item to be edited
+        :param config: complete new attribute configuration
+        :return: the instance attributes of *item* that result from *config*
+        :raises ValueError: *config* is invalid or the item's yaml file cannot hold it
+        """
+        path = item.property.path
+        try:
+            attributes = item._parse_config(config)
+            for pattern in attributes['_trigger'] or ():
+                self.match_items(pattern)
+            check_crontab(attributes['_crontab'], self._sh.shtime.now())
+        except Exception as e:
+            raise ValueError(f"Item '{path}' cannot be edited: {e}") from e
+        if item._filename:
+            self._check_persistable(item._filename, path)
+        return attributes
+
+    def _apply_edit(
+        self, item, attributes: Mapping[str, object], config: Mapping[str, object], notify_plugins: bool
+    ) -> None:
+        """
+        Give an item new config attributes, wire it up again and write its yaml file
+
+        :param item: the item, already detached from triggers and scheduler
+        :param attributes: result of _parse_edited_config()
+        :param config: the config *attributes* result from
+        :param notify_plugins: see edit_item()
+        """
+        if notify_plugins:
+            # Undo old plugin bindings before re-parsing
+            self._plugins_remove_item(item)
+
+        old_instance = item.conf.get(KEY_INSTANCE)
+        vars(item).update(attributes)
+        item.property.init_dynamic_properties()
+
+        # Re-wire based on the NEW config (eval/trigger/hysteresis_input
+        # expansion, registers this item onto its new trigger targets).
+        item._init_prerun()
+        item._init_start_scheduler()
+        item._init_run()
+
+        if notify_plugins:
+            # Rebind to plugins per the NEW config — mirrors the same loop
+            # Item.__init__ runs inline for a freshly constructed item.
+            bind_to_plugins(item)
+
+        self._refresh_inherited_instances(item, old_instance, notify_plugins)
+
+        # Preserved value may not be valid for a new type
+        try:
+            item._value = item.cast(item._value)
+        except Exception:
+            self.logger.warning(
+                f'Item {item.property.path}: value {item._value!r} does not match new type '
+                f'{item._type} after edit — resetting to default.'
+            )
+            item._value = ITEM_DEFAULTS[item._type]
+
+        if item._filename:
+            merged_config = self._preserve_existing_children(item._filename, item.property.path, config)
+            self._write_to_yaml_file(item._filename, item.property.path, merged_config)
+
+    def _undo_edit(self, item: Item, previous: Mapping[str, object], notify_plugins: bool) -> None:
+        """
+        Restore attributes, triggers, plugin bindings and the crontab/cycle job of an item after a failed edit
+
+        :param item: the item
+        :param previous: the instance attributes before the edit
+        :param notify_plugins: see edit_item()
+        """
+        _detach_from_other_items_triggers(item)
+        _remove_scheduler_jobs(item)
+        if notify_plugins:
+            self._plugins_remove_item(item)
+
+        failed_instance = item.conf.get(KEY_INSTANCE)
+        vars(item).update(previous)
+        item._hysteresis_upper_timer_active = False
+        item._hysteresis_lower_timer_active = False
+        item._hysteresis_active_timer_ends = None
+        item.property.init_dynamic_properties()
+
+        item._init_prerun()
+        if notify_plugins:
+            bind_to_plugins(item)
+        self._refresh_inherited_instances(item, failed_instance, notify_plugins)
+        item._init_start_scheduler()
+
     @_exclusive_item_operation
     def edit_item(self, item, config, notify_plugins=True):
         """
@@ -1068,6 +1211,12 @@ class Items:
         *item* live on THIS item's own _items_to_trigger list, which an
         edit never resets — they survive an edit untouched, with no
         special-case code needed here.
+
+        *config* is checked before anything is changed, so a refused edit
+        leaves the item exactly as it was. If the edit fails later (e.g. the
+        yaml file cannot be written), attributes, value, triggers, plugin
+        bindings and the crontab/cycle job are restored; running timers and
+        a fade have ended by then.
 
         plugin.remove_item()/plugin.parse_item() (the per-plugin hooks,
         not Items.remove_item()) are called for every loaded plugin
@@ -1099,7 +1248,11 @@ class Items:
 
         :return: The same item, mutated
         :rtype: Item
+        :raises ValueError: *config* is invalid or the yaml file cannot hold it
         """
+        attributes = self._parse_edited_config(item, config)
+        previous = {name: vars(item)[name] for name in (*attributes, '_value') if name in vars(item)}
+
         # Undo this item's own OUTGOING trigger/hysteresis_input wiring
         _detach_from_other_items_triggers(item)
         _remove_scheduler_jobs(item)
@@ -1167,41 +1320,13 @@ class Items:
                     )
 
         try:
-            if notify_plugins:
-                # Undo old plugin bindings before re-parsing
-                self._plugins_remove_item(item)
-
-            old_instance = item.conf.get(KEY_INSTANCE)
-            item._apply_config(config)
-
-            # Re-wire based on the NEW config (eval/trigger/hysteresis_input
-            # expansion, registers this item onto its new trigger targets).
-            item._init_prerun()
-            item._init_start_scheduler()
-            item._init_run()
-
-            if notify_plugins:
-                # Rebind to plugins per the NEW config — mirrors the same loop
-                # Item.__init__ runs inline for a freshly constructed item.
-                bind_to_plugins(item)
-
-            self._refresh_inherited_instances(item, old_instance, notify_plugins)
+            try:
+                self._apply_edit(item, attributes, config, notify_plugins)
+            except Exception:
+                self._undo_edit(item, previous, notify_plugins)
+                raise
         finally:
             self._resume_plugins(paused_plugins, f"edit of item '{item.property.path}'")
-
-        # Preserved value may not be valid for a new type
-        try:
-            item._value = item.cast(item._value)
-        except Exception:
-            self.logger.warning(
-                f'Item {item.property.path}: value {item._value!r} does not match new type '
-                f'{item._type} after edit — resetting to default.'
-            )
-            item._value = ITEM_DEFAULTS[item._type]
-
-        if item._filename:
-            merged_config = self._preserve_existing_children(item._filename, item.property.path, config)
-            self._write_to_yaml_file(item._filename, item.property.path, merged_config)
 
         return item
 

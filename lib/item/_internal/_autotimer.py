@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 # ATTRIB_COMPAT_LATEST is imported from lib.constants (same origin as item.py uses)
 from lib.constants import ATTRIB_COMPAT_LATEST  # noqa: F401
+from lib.triggertimes import TriggerTimes
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +155,33 @@ def get_attr_value(item, attr: str, value=None):
 # ---------------------------------------------------------------------------
 # init_start_scheduler  (replaces Item._init_start_scheduler)
 # ---------------------------------------------------------------------------
+
+
+def check_crontab(crontab: object, now) -> None:
+    """
+    Check that the scheduler can calculate a trigger time for every entry of a ``crontab`` attribute.
+
+    :param crontab: value of the attribute as stored in ``item._crontab``, ``None`` if it is not set
+    :param now:     current time (``datetime``)
+    :raises ValueError: an entry is invalid
+    """
+    if crontab is None:
+        return
+    if not isinstance(crontab, list) or not all(isinstance(entry, str) for entry in crontab):
+        raise ValueError(f"invalid crontab '{crontab}': not a text or a list of texts")
+
+    triggertimes = TriggerTimes.get_instance()
+    for entry in crontab:
+        trigger = entry.partition('=')[0].strip()
+        try:
+            if trigger.lower().startswith('init'):
+                offset = re.split('[+-]', trigger, maxsplit=1)[1:]
+                if offset:
+                    int(offset[0])
+            elif triggertimes is not None:
+                triggertimes.get_next(trigger, now)
+        except Exception as e:
+            raise ValueError(f"invalid crontab '{entry}': {e}") from e
 
 
 def init_start_scheduler(item):

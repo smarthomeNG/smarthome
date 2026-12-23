@@ -519,10 +519,9 @@ class Item:
             self._type = FOO  # Every item has a type, type is FOO, if not defined in item
         # __defaults = {'num': 0, 'str': '', 'bool': False, 'list': [], 'dict': {}, 'foo': None, 'scene': 0, 'timestamp': 0}
         if self._type not in ITEM_DEFAULTS:
-            logger.error(
-                f"Item {self._path}: type '{self._type}' unknown. Please use one of: {', '.join(list(ITEM_DEFAULTS.keys()))}."
-            )
-            raise AttributeError
+            message = f"type '{self._type}' unknown. Please use one of: {', '.join(ITEM_DEFAULTS)}."
+            logger.error(f'Item {self._path}: {message}')
+            raise AttributeError(message)
         self.cast = globals()['cast_' + self._type]
 
         #############################################################
@@ -729,6 +728,28 @@ class Item:
         apply_effective_instance(self, config)
 
         self.property.init_dynamic_properties()
+
+    def _parse_config(self, config) -> dict[str, Any]:
+        """
+        Parse *config* like _apply_config(), but leave the item unchanged.
+
+        :param config: Attribute configuration dict
+        :return: the instance attributes _apply_config() sets, for use with vars(item).update()
+        """
+        context = {
+            '_sh': self._sh,
+            '_use_conditional_triggers': self._use_conditional_triggers,
+            'plugins': self.plugins,
+            'shtime': self.shtime,
+            '_path': self._path,
+            '_filename': self._filename,
+            '_Item__parent': self.__parent,
+        }
+        probe = Item.__new__(Item)
+        vars(probe).update(context)
+        probe.property = Property(probe)
+        probe._apply_config(config)
+        return {name: value for name, value in vars(probe).items() if name not in context and name != 'property'}
 
     def remove(self):
         """Notify plugins of item deletion — delegates to _lifecycle.remove()."""

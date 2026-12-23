@@ -790,14 +790,25 @@ def wire_incoming_triggers(item, new_items, items_instance):
         for triggering in items_instance._filter_by_pattern(trigger, new_items):
             _append_once(triggering._items_to_trigger, item)
             gained_match = True
-    if gained_match and item._eval_magic:
-        item._eval = build_magic_eval(item._eval_magic, _match_trigger_items(item, items_instance))
+    if gained_match:
+        refresh_magic_eval(item, items_instance)
 
     if item._hysteresis_input:
         for triggering in new_items:
             if triggering._path == item._hysteresis_input:
                 _append_once(triggering._hysteresis_items_to_trigger, item)
     return gained_match
+
+
+def refresh_magic_eval(item, items_instance) -> None:
+    """
+    Build the eval of an item with a magic eval keyword from the items its trigger patterns match now.
+
+    :param item: ``Item`` instance; nothing is done if its eval is no magic eval keyword.
+    :param items_instance: the ``Items`` singleton, which provides the pattern matching.
+    """
+    if item._eval_magic and item._trigger:
+        item._eval = build_magic_eval(item._eval_magic, _match_trigger_items(item, items_instance))
 
 
 def _append_once(targets, item):
