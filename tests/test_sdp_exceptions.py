@@ -18,6 +18,8 @@ import logging
 import unittest
 from unittest.mock import MagicMock
 
+import requests
+
 from lib.model.sdp.globals import (
     SDPError,
     SDPConnectionError,
@@ -176,6 +178,19 @@ class TestSendCommandExceptionHandling(unittest.TestCase):
         """RuntimeError must still be caught for backward compatibility."""
         self.conn.send.side_effect = RuntimeError('legacy error')
         self.assertFalse(self.sdp.send_command('Allgemein.Temperatur.Aussen', 42))
+
+    def test_returns_false_on_connection_errors_of_the_transport_library(self):
+        for error in (requests.ConnectionError('unreachable'), requests.HTTPError('404'), TimeoutError('timeout')):
+            with self.subTest(error=error):
+                self.conn.send.side_effect = error
+                with self.assertLogs('test.sdp', 'WARNING') as logs:
+                    self.assertFalse(self.sdp.send_command('cmd', 1))
+                self.assertIn(str(error), logs.output[0])
+
+    def test_raises_connection_errors_on_request(self):
+        self.conn.send.side_effect = requests.ConnectionError('unreachable')
+        with self.assertRaises(requests.ConnectionError):
+            self.sdp.send_command('cmd', 1, raise_on_error=True)
 
     def test_returns_true_on_successful_write(self):
         """Write commands return None from _send; send_command must report True."""

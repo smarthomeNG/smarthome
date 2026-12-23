@@ -846,11 +846,7 @@ class Tcp_client(object):
 
         try:
             if self._is_connected:
-                bytes_sent = self._socket.send(message)
-                if bytes_sent != len(message):
-                    self.logger.warning(
-                        f'{self._id} error sending message {message}: message truncated, sent {bytes_sent} of {len(message)} bytes'
-                    )
+                self._socket.sendall(message)
             else:
                 return False
 

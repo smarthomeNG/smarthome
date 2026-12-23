@@ -4,6 +4,9 @@
 
 import tempfile
 import unittest
+from typing import Any
+
+import requests
 
 from tests.sdp_harness import load_sdp_plugin
 
@@ -92,6 +95,34 @@ dev:
 
     def test_shortest_trigger_cycle_drives_worker(self):
         self.assertEqual(5, self.worker_cycle())
+
+
+class TestUnreachableDevice(_CyclicTestBase):
+    items = """
+dev:
+    power:
+        type: bool
+        fx_command: status.power
+        fx_read: true
+        fx_read_cycle: 10
+    volume:
+        type: num
+        fx_command: status.volume
+        fx_read: true
+        fx_read_cycle: 10
+"""
+
+    def test_failing_command_does_not_block_the_following_ones(self):
+        def respond(data_dict):
+            if data_dict['payload'] == 'PW':
+                raise requests.ConnectionError('unreachable')
+
+        connection: Any = self.rig.connection
+        connection.responder = respond
+
+        self.rig.plugin_jobs()[self.rig.plugin.get_fullname() + CYCLIC_JOB].fire()
+
+        self.assertEqual(['PW', 'VO'], connection.payloads)
 
 
 if __name__ == '__main__':

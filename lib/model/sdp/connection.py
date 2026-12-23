@@ -46,6 +46,9 @@ _STALE_CONNECTION_TIMEOUT = 60
 # with an OSError on Linux (shng's primary deployment target), but this isn't guaranteed
 # on every platform -- bound the join so a stuck thread can't hang the calling thread.
 _UDP_CLOSE_JOIN_TIMEOUT = 5
+
+# Seconds an HTTP request waits for the server if no timeout is configured
+_HTTP_TIMEOUT = 10
 from typing import Any, ClassVar, Generator
 
 from lib.network import Tcp_client
@@ -419,6 +422,8 @@ class SDPConnectionNetTcpRequest(SDPConnection):
         # needed for LMS, Requests does funny things converting data dict to json...
         par['data'] = json.dumps(par['data'])
 
+        timeout = self._config.timeout if 'timeout' in self._config.explicit else _HTTP_TIMEOUT
+
         # send data
         response = requests.request(
             request_method,
@@ -428,6 +433,7 @@ class SDPConnectionNetTcpRequest(SDPConnection):
             data=par['data'],
             cookies=par['cookies'],
             files=par['files'],
+            timeout=timeout,
         )
 
         self.logger.debug(
@@ -579,17 +585,24 @@ class SDPConnectionNetUdpRequest(SDPConnectionNetTcpRequest):
         if self._hooks.on_connect:
             self._hooks.on_connect(self.__str__() + ' UDP_listener')
         while self.alive:
-            data, addr = self._sock.recvfrom(self._srv_buffer)
             try:
-                host, port = addr
-            except Exception as e:
-                self.logger.warning(f'error receiving data - host/port not readable. Error was: {e}')
-                return
-            else:
-                # connected device sends updates every second for
-                # about 10 minutes without further interaction
-                if self._hooks.on_data:
-                    self._hooks.on_data(host, data.decode('utf-8'))
+                data, (host, _) = self._sock.recvfrom(self._srv_buffer)
+            except OSError:
+                if not self.alive:
+                    break
+                raise
+            try:
+                text = data.decode('utf-8')
+            except UnicodeDecodeError:
+                self.logger.warning(f'dropped packet from {host}, not valid UTF-8: {data!r}')
+                continue
+            # connected device sends updates every second for
+            # about 10 minutes without further interaction
+            if self._hooks.on_data:
+                try:
+                    self._hooks.on_data(host, text)
+                except Exception as e:
+                    self.logger.exception(f'error processing received data {text!r}: {e}')
 
         self._connected = False
         self._sock.close()

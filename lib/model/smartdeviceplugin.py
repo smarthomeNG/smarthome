@@ -100,6 +100,7 @@ from lib.model.sdp.globals import (
     PLUGIN_ATTR_CONNECTION,
     PLUGIN_ATTR_SUSPEND_ITEM,
     PLUGIN_ATTR_CONN_AUTO_RECONN,
+    PLUGIN_ATTR_CONN_RETRY_CYCLE,
     PLUGIN_ATTR_CONN_AUTO_CONN,
     PLUGIN_ATTR_REREAD_INITIAL,
     PLUGIN_ATTR_PROTOCOL,
@@ -529,8 +530,13 @@ class SmartDevicePlugin(SmartPlugin):
     def connect(self):
         """
         Open connection
+
+        With ``autoreconnect``, a failed attempt is retried every ``retry_cycle`` seconds.
         """
-        self._connection.open()
+        try:
+            self._connection.open()
+        finally:
+            self._retry_if_disconnected()
 
     def disconnect(self):
         """
@@ -1160,8 +1166,10 @@ class SmartDevicePlugin(SmartPlugin):
         # if an error occurs on sending, an exception is thrownn below
         try:
             result = self._send(data_dict, resend_info=resend_info)
-        except (SDPError, RuntimeError) as e:
-            self.logger.debug(f'error on sending command {command}: {e}')
+        except (SDPError, RuntimeError, OSError) as e:
+            # OSError is the base of the connection errors of requests, pyserial and socket
+            log = self.logger.debug if isinstance(e, (SDPError, RuntimeError)) else self.logger.warning
+            log(f'error on sending command {command}: {e}')
             if raise_on_error:
                 raise
             return False
@@ -1415,7 +1423,7 @@ class SmartDevicePlugin(SmartPlugin):
                     delay = self._initial_value_read_delay if self._initial_value_read_delay else 1
                     self.scheduler_add(
                         'read_initial_values',
-                        self._read_initial_values,
+                        self._initial_read_job,
                         next=self.shtime.now() + datetime.timedelta(seconds=delay),
                     )
             self._create_cyclic_scheduler()
@@ -1423,15 +1431,52 @@ class SmartDevicePlugin(SmartPlugin):
     def on_disconnect(self, by: str | None = None):
         """callback if connection is broken."""
         if not SDP_standalone and self.alive:  # noqa  # type: ignore
-            if self._parameters.get(PLUGIN_ATTR_CONN_AUTO_RECONN, False) and not self._connection.self_reconnects():
-                reconnect_name = f'{self.get_fullname()}_reconnect'
-                if not self.scheduler_get(reconnect_name):
-                    self.logger.info('connection lost, scheduling reconnect in 5s')
-                    self.scheduler_add(
-                        reconnect_name, self.connect, next=self.shtime.now() + datetime.timedelta(seconds=5)
-                    )
+            if self._reconnects():
+                self._schedule_reconnect(5)
             if not self.suspended or self._suspended_by_connection:
                 self._invalidate_items(by)
+
+    def _reconnects(self) -> bool:
+        """True if the plugin has to reestablish a lost connection."""
+        return bool(
+            self._parameters.get(PLUGIN_ATTR_CONN_AUTO_RECONN, False) and not self._connection.self_reconnects()
+        )
+
+    def _reconnect_job(self) -> str:
+        """Scheduler name of the reconnect job."""
+        return f'{self.get_fullname()}_reconnect'
+
+    def _schedule_reconnect(self, delay: float):
+        """
+        Schedule a connection attempt, unless one is scheduled or running.
+
+        :param delay: seconds until the attempt
+        """
+        if self.scheduler_get(self._reconnect_job()):
+            return
+        self.logger.info(f'not connected, next connection attempt in {delay}s')
+        self.scheduler_add(
+            self._reconnect_job(), self._reconnect, next=self.shtime.now() + datetime.timedelta(seconds=delay)
+        )
+
+    def _retry_if_disconnected(self):
+        """Schedule the next connection attempt if the plugin should be connected but is not."""
+        if SDP_standalone or not self.alive or self.suspended:  # noqa  # type: ignore
+            return
+        if self._reconnects() and not self._connection.connected():
+            self._schedule_reconnect(self._parameters.get(PLUGIN_ATTR_CONN_RETRY_CYCLE, DeviceConfig.retry_cycle))
+
+    def _reconnect(self):
+        """Run the connection attempt of the reconnect job."""
+        try:
+            if self.alive and not self.suspended and not self._connection.connected():
+                self.connect()
+                if not self.alive or self.suspended:
+                    self.disconnect()
+        finally:
+            # a fired one-shot job stays registered until removed
+            self.scheduler_remove(self._reconnect_job())
+            self._retry_if_disconnected()
 
     def should_invalidate_item(self, item: Item, by: str | None = None) -> bool:
         """
@@ -1606,11 +1651,19 @@ class SmartDevicePlugin(SmartPlugin):
             self.logger.dbghigh(f'Delaying reading initial values for {self._initial_value_read_delay} seconds.')
             self.scheduler_add(
                 'read_initial_values',
-                self._read_initial_values,
+                self._initial_read_job,
                 next=self.shtime.now() + datetime.timedelta(seconds=self._initial_value_read_delay),
             )
         else:
             self._read_initial_values()
+
+    def _initial_read_job(self):
+        """Run the initial read of the ``read_initial_values`` job."""
+        try:
+            self._read_initial_values()
+        finally:
+            # a fired one-shot job stays registered until removed
+            self.scheduler_remove('read_initial_values')
 
     def _read_initial_values(self):
         """
@@ -1652,11 +1705,7 @@ class SmartDevicePlugin(SmartPlugin):
 
                 # reconnect after 1 s without blocking the scheduler thread
                 if self._parameters.get(PLUGIN_ATTR_CONN_AUTO_RECONN, False):
-                    reconnect_name = f'{self.get_fullname()}_reconnect'
-                    if not self.scheduler_get(reconnect_name):
-                        self.scheduler_add(
-                            reconnect_name, self.connect, next=self.shtime.now() + datetime.timedelta(seconds=1)
-                        )
+                    self._schedule_reconnect(1)
             else:
                 self.logger.warning(
                     'Triggered cyclic command read, but previous cyclic run is still active. Check device and cyclic configuration (too much/too short?)'
