@@ -73,6 +73,19 @@ class _Base(unittest.TestCase):
         return patch.object(cherrypy, 'request', request)
 
 
+class TestSetValueLogging(_Base):
+    def test_value_is_set_but_not_logged(self):
+        with self._post_body({'config': {'type': 'str'}}):
+            self.controller.add(id='target')
+
+        with self._post_body({'value': 'top-secret'}), self.assertLogs(self.controller.logger, 'DEBUG') as logs:
+            self.controller.update(id='target')
+
+        self.assertEqual('top-secret', self.controller.items.return_item('target')())
+        self.assertIn('/api/items/target', ' '.join(logs.output))
+        self.assertNotIn('top-secret', ' '.join(logs.output))
+
+
 class TestReadAttributes(_Base):
     def test_read_attributes_includes_type_attribute_with_valid_list(self):
         result = json.loads(self.controller.read(id='attributes'))

@@ -20,6 +20,7 @@
 #########################################################################
 
 
+import html
 import json
 import os
 import logging
@@ -63,7 +64,7 @@ suburl = 'admin'
 
 
 class Admin(Module):
-    version = '2.1.2'
+    version = '2.1.3'
     longname = 'Admin module for SmartHomeNG'
     _port = 0
 
@@ -319,12 +320,10 @@ class Admin(Module):
                 'tools.expires.secs': 6,
                 'hooks.on_start_resource': self._report_untrusted_host,
                 'request.dispatch': cherrypy.dispatch.MethodDispatcher(),
-                'error_page.404': self._error_page_json,
+                'error_page.default': self._error_page_json,
+                # the http module sets these globally, which would take precedence over 'default'
                 'error_page.400': self._error_page_json,
-                'error_page.401': self._error_page_json,
-                'error_page.405': self._error_page_json,
-                'error_page.409': self._error_page_json,
-                'error_page.411': self._error_page_json,
+                'error_page.404': self._error_page_json,
                 'error_page.500': self._error_page_json,
             }
         }
@@ -458,9 +457,10 @@ class Admin(Module):
         errno = status.split()[0]
         if errno == '401':
             cherrypy.response.headers['WWW-Authenticate'] = 'Bearer'
-        body = {'error': message, 'status': errno}
+        # CherryPy passes HTML-escaped texts
+        body = {'error': html.unescape(message), 'status': errno}
         if self._showtraceback and errno == '500':
-            body['traceback'] = traceback
+            body['traceback'] = html.unescape(traceback)
         return json.dumps(body)
 
     def _spa_index(self, status, message, traceback, version):

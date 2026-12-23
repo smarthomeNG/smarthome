@@ -191,7 +191,7 @@ class ItemsController(RESTResource, ItemData):
         if item is None:
             raise cherrypy.HTTPError(404, f"Item '{id}' not found")
 
-        self.logger.info(f'ItemsController PUT /api/items/{id}: value={value!r}')
+        self.logger.info(f'ItemsController PUT /api/items/{id}')
 
         if item.type() and 'num' in item.type() and isinstance(value, str):
             value = value.replace(',', '.')
