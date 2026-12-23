@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # vim: set encoding=utf-8 tabstop=4 softtabstop=4 shiftwidth=4 expandtab
 """
-Tests for modules/admin/api_loggers.py's LoggersController.set_handlers():
-attaching/detaching handlers of a real stdlib logger and persisting the result.
+Tests for modules/admin/api_loggers.py's LoggersController.set_handlers()
+and delete(): attaching/detaching handlers of a real stdlib logger and persisting the result.
 """
 
 import logging
@@ -90,6 +90,20 @@ class TestSetHandlers(unittest.TestCase):
 
         self.assertEqual([], self._names())
         self.assertEqual([], self.logs.config['loggers'][LOGGER_NAME]['handlers'])
+
+
+class TestDelete(unittest.TestCase):
+    def test_removes_all_handlers(self):
+        logs = FakeLogs([_named_handler(name) for name in ('a', 'b', 'c', 'd')])
+        controller = LoggersController(FakeModule(FakeSh(logs)))
+        target = logging.getLogger(LOGGER_NAME)
+        self.addCleanup(target.handlers.clear)
+        controller.set_handlers(LOGGER_NAME, 'a,b,c,d')
+
+        controller.delete(LOGGER_NAME)
+
+        self.assertEqual([], target.handlers)
+        self.assertNotIn(LOGGER_NAME, logs.config['loggers'])
 
 
 if __name__ == '__main__':

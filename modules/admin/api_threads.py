@@ -134,7 +134,7 @@ class ThreadsController(RESTResource):
             threads.append(self.thread_sum('modules.http.http_server', http_threads))
             threads_count += http_threads
         if pool_threads > 0:
-            threads.append(self.thread_sum('asyncio.ThreadPoolExecutor', http_threads))
+            threads.append(self.thread_sum('asyncio.ThreadPoolExecutor', pool_threads))
             threads_count += pool_threads
         if idle_threads > 0:
             threads.append(self.thread_sum('idle', idle_threads))

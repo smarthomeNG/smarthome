@@ -335,7 +335,7 @@ class LoggersController(RESTResource):
             response = {'result': 'error', 'description': 'active logger not found'}
         else:
             active_logger.setLevel(active_logger.parent.level)
-            for hdlr in active_logger.handlers:
+            for hdlr in list(active_logger.handlers):
                 active_logger.removeHandler(hdlr)
 
         # delete logger definition from logging.yaml

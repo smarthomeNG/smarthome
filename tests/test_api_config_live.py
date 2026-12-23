@@ -114,3 +114,33 @@ class TestUnreadableConfigIsNotOverwritten(unittest.TestCase):
 
     def test_unreadable_holidays_yaml(self):
         self._assert_nothing_saved('holidays.yaml')
+
+
+class TestReadSection(unittest.TestCase):
+    """GET /api/config/<section>"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.module_yaml = os.path.join(tmp.name, 'module.yaml')
+        for name in ('smarthome', 'holidays'):
+            with open(os.path.join(tmp.name, name + '.yaml'), 'w') as f:
+                f.write('tz: Europe/Berlin\n')
+        self.controller = ConfigController(_FakeModule(_FakeShWithEtc(tmp.name)))
+
+    def _read_mqtt(self, module_yaml):
+        with open(self.module_yaml, 'w') as f:
+            f.write(module_yaml)
+        section = json.loads(self.controller.read('mqtt') or '{}')
+        self.assertEqual(section, json.loads(self.controller.read() or '{}')['mqtt'])
+        self.assertIn('parameters', section['meta'])
+        return section['data']
+
+    def test_mqtt_section(self):
+        self.assertEqual(
+            {'module_name': 'mqtt', 'broker_port': 1884, 'enabled': False},
+            self._read_mqtt('mqtt:\n    module_name: mqtt\n    broker_port: 1884\n    enabled: false\n'),
+        )
+
+    def test_mqtt_is_enabled_by_default(self):
+        self.assertEqual({'module_name': 'mqtt', 'enabled': True}, self._read_mqtt('mqtt:\n    module_name: mqtt\n'))

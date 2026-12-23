@@ -8,6 +8,7 @@ thread list (GET /api/threads) and a task's stack (GET /api/threads/<ident>).
 import json
 import os
 import sys
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -81,6 +82,34 @@ class TestThreadsApi(_TaskTestCase):
         self.assertIsNone(entry['task']['cancel_requested'])
         self.assertEqual(entry['task']['cancel_requests'], 0)
         self.assertIsInstance(entry['task']['task_id'], int)
+
+
+class TestThreadSums(unittest.TestCase):
+    """Threads of a server or pool are listed as one entry with their number."""
+
+    def _start(self, count, name):
+        for i in range(count):
+            thread = threading.Thread(target=self.release.wait, args=(JOIN_TIMEOUT,), name=f'{name}-{i}')
+            thread.start()
+            self.addCleanup(thread.join)
+            self.addCleanup(self.release.set)
+
+    def _sums(self):
+        count, threads = json.loads(ThreadsController(_FakeModule(MagicMock(scheduler=None))).read())
+        sums = {t['name']: int(t['id'].strip('( threads)')) for t in threads if str(t['id']).startswith('(')}
+        self.assertEqual(count, sum(sums.values()) + len(threads) - len(sums))
+        return sums
+
+    def test_each_kind_of_thread_has_its_own_count(self):
+        self.release = threading.Event()
+        before = self._sums()
+        self._start(3, 'ThreadPoolExecutor-0')
+        self._start(1, 'HTTPServer Thread')
+        after = self._sums()
+
+        added = {name: count - before.get(name, 0) for name, count in after.items()}
+        self.assertEqual(3, added['asyncio.ThreadPoolExecutor'])
+        self.assertEqual(1, added['modules.http.http_server'])
 
 
 class TestCancelApi(_TaskTestCase):
