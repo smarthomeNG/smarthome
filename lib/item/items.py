@@ -1046,7 +1046,7 @@ class Items:
         :type item: object
         """
 
-        if path not in self.__items:
+        if path not in self.__item_dict:
             self.__items.append(path)
         self.__item_dict[path] = item
 
@@ -1364,7 +1364,7 @@ class Items:
         :type recursive: bool
         """
 
-        if item.property.path not in self.__items:
+        if item.property.path not in self.__item_dict:
             return
 
         children = list(item.return_children())
@@ -2531,12 +2531,10 @@ class Items:
         :param string: Path of the item to return
         :type string: str
 
-        :return: Item
+        :return: Item, None if there is no item with that path
         :rtype: object
         """
-
-        if string in self.__items:
-            return self.__item_dict[string]
+        return self.__item_dict.get(string) if isinstance(string, str) else None
 
     def get_source_config(self, path: str) -> Mapping[str, AttrValue] | None:
         """

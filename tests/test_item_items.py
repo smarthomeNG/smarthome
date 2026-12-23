@@ -31,6 +31,7 @@ import logging
 import os
 import sys
 import unittest
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -80,7 +81,7 @@ class _ItemsTestBase(unittest.TestCase):
     """
 
     def setUp(self):
-        self.sh = _make_sh()
+        self.sh: Any = _make_sh()
 
     def tearDown(self):
         _reset_items_class()
@@ -116,6 +117,28 @@ class TestItemsAddReturn(_ItemsTestBase):
     def test_add_and_return_item(self):
         item = _make_item(self.sh, 'floor.light')
         self.assertIs(self.sh.items.return_item('floor.light'), item)
+
+    def test_lookup_does_not_compare_all_paths(self):
+        class CountingPath(str):
+            compared = 0
+
+            def __eq__(self, other):
+                CountingPath.compared += 1
+                return str.__eq__(self, other)
+
+            __hash__ = str.__hash__
+
+        for number in range(200):
+            _make_item(self.sh, f'item{number}')
+
+        self.assertIsNotNone(self.sh.items.return_item(CountingPath('item199')))
+        self.assertIsNone(self.sh.items.return_item(CountingPath('missing')))
+        self.assertLess(CountingPath.compared, 20)
+
+    def test_return_item_accepts_any_value(self):
+        for value in (None, '', 5, ['floor.light'], {}):
+            with self.subTest(value=value):
+                self.assertIsNone(self.sh.items.return_item(value))
 
     def test_return_item_missing_returns_none(self):
         self.assertIsNone(self.sh.items.return_item('does.not.exist'))
