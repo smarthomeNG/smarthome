@@ -10,6 +10,8 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from lib.direct_reference import parse_direct_reference
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 LIVE_FILES = [BASE_DIR / 'lib' / 'requirements.txt', *sorted(BASE_DIR.glob('modules/*/requirements.txt'))]
 TOOL_FILES = [BASE_DIR / 'tests' / 'requirements.txt', BASE_DIR / 'doc' / 'requirements.txt']
@@ -29,6 +31,13 @@ def read_requirements(path: Path) -> dict[str, set[str]]:
             req = Requirement(line)
             result.setdefault(canonicalize_name(req.name), set()).add(f'{req.specifier};{req.marker or ""}')
     return result
+
+
+@pytest.mark.parametrize('live_file', LIVE_FILES, ids=lambda path: str(path.relative_to(BASE_DIR)))
+def test_core_and_modules_require_no_package_by_url(live_file: Path):
+    lines = live_file.read_text(encoding='utf-8').splitlines()
+
+    assert [line for line in lines if parse_direct_reference(line)] == []
 
 
 @pytest.mark.parametrize('tool_file', TOOL_FILES, ids=lambda path: str(path.relative_to(BASE_DIR)))

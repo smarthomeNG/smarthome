@@ -29,8 +29,6 @@
 #    print()
 #    exit(1)
 
-import importlib.metadata
-
 import logging
 import os
 import pathlib
@@ -39,6 +37,8 @@ import fnmatch
 import datetime
 import time
 import re
+import shlex
+import shutil
 import subprocess
 
 # to be able to run first pypi check in commandline mode
@@ -50,6 +50,20 @@ except Exception:
 
 # Nicht hier importieren!!! shpypi muss auch ohne geladene Packages (hier: ruamel.yaml) lauffähig sein
 # import lib.shyaml as shyaml
+from typing import NotRequired, TypedDict
+
+from lib.direct_reference import (
+    DirectReference,
+    canonical_name,
+    installed_distribution,
+    installed_distributions,
+    is_satisfied,
+    marker_applies,
+    parse_direct_reference,
+    requirement_name,
+    unmet_url_requirements,
+    url_requirement,
+)
 from lib.utils import Utils
 from lib.utils import Version
 from lib.constants import YAML_FILE
@@ -57,6 +71,17 @@ from lib.vardir import get_var_dir
 
 
 _shpypi_instance = None  # Pointer to the initialized instance of the Shpypi class (for use by static methods)
+
+PIP_REFERENCE_TIMEOUT = 600
+"""Seconds pip may take to install a direct reference"""
+
+
+class Requirement(TypedDict):
+    """What a requirements file asks of one package; empty if its markers exclude this Python."""
+
+    min: NotRequired[str]
+    max: NotRequired[str]
+    references: NotRequired[list[DirectReference]]
 
 
 def is_virtualenv() -> bool:
@@ -89,6 +114,8 @@ class Shpypi:
 
         _shpypi_instance = self
         self.req_files = Requirements_files(version, self.for_tests)
+        # package name -> installed as referenced, for the packages required by URL
+        self._direct_references: dict[str, bool] = {}
 
         self.scheduler_crontab = ['init', '7 3 * *']
 
@@ -160,9 +187,8 @@ class Shpypi:
         """
 
         installed_packages_dict = {}
-        distributions = importlib.metadata.distributions()
-        for dist in distributions:
-            installed_packages_dict[dist.metadata['Name'].lower()] = dist.version
+        for dist in installed_distributions():
+            installed_packages_dict.setdefault(dist.metadata['Name'].lower(), dist.version)
 
         self.logger.info(f'get_installed_packages: installed_packages_dict = {installed_packages_dict}')
         return installed_packages_dict
@@ -198,6 +224,8 @@ class Shpypi:
 
         requirements_met = True
         for req_pkg in req_dict:
+            if not req_dict[req_pkg] or 'references' in req_dict[req_pkg]:
+                continue
             inst_vers = inst_dict.get(req_pkg.lower(), '-')
             min = req_dict[req_pkg].get('min', '*')
             max = req_dict[req_pkg].get('max', '*')
@@ -246,6 +274,14 @@ class Shpypi:
         # build an actual requirements file for core+modules
         # req_files = Requirements_files(self.sh)
         self.req_files.create_requirementsfile('base')
+        if self.req_files.core_url_requirements:
+            for fname, requirement in self.req_files.core_url_requirements:
+                message = f'{fname}: SmartHomeNG and its modules must not require packages by URL: {requirement}'
+                if logging:
+                    self.logger.error(message)
+                else:
+                    print(f'ERROR: {message}')
+            return -1
         self.req_files.create_requirementsfile('all')
         self.req_files.create_requirementsfile('core')
 
@@ -260,16 +296,10 @@ class Shpypi:
                 pass
             return 1
         else:
-            if self.install_requirements('core', logging, pip3_command):
-                return 0
-            else:
-                if logging:
-                    self.logger.error('test_core_requirements: Python package requirements not met - Should terminate')
-                else:
-                    # no logging, if called before logging is configured
-                    # print("Python package requirements not met - SmartHomeNG is terminating")
-                    pass
-                return -1
+            result = self._install_and_verify('core', complete_filename, logging, pip3_command)
+            if result == -1 and logging:
+                self.logger.error('test_core_requirements: Python package requirements not met - Should terminate')
+            return result
 
     _conf_plugin_filelist = []
 
@@ -282,16 +312,15 @@ class Shpypi:
         self.req_files.create_requirementsfile('base')
 
         # test if the requirements of the base.txt file are met
-        requirements_met = self.test_requirements(os.path.join(self._sh_dir, 'requirements', 'base.txt'), logging)
+        filepath = os.path.join(self._sh_dir, 'requirements', 'base.txt')
+        requirements_met = self.test_requirements(filepath, logging)
 
         if requirements_met:
             return 1
-        else:
-            if self.install_requirements('base', logging):
-                return 0
-            else:
-                self.logger.info('test_base_requirements: Python package requirements not met')
-                return -1
+        result = self._install_and_verify('base', filepath, logging)
+        if result == -1:
+            self.logger.info('test_base_requirements: Python package requirements not met')
+        return result
 
     def test_conf_plugins_requirements(self, plugin_conf_basename, plugins_dir):
         # import lib.shyaml here, so test_base_requirements() can be run even if ruamel.yaml package is not installed
@@ -341,17 +370,141 @@ class Shpypi:
         # clear list to prevent adding plugin requirements to base.txt
         self.req_files.set_conf_plugin_files([])
 
-        requirements_met = self.test_requirements(os.path.join(self._sh_dir, 'requirements', 'conf_all.txt'), True)
-        if requirements_met:
-            return 1
-        else:
-            if self.install_requirements('conf_all', logging):
-                return 0
-            else:
+        filepath = os.path.join(self._sh_dir, 'requirements', 'conf_all.txt')
+        result = 1
+        if not self.test_requirements(filepath, True):
+            result = self._install_and_verify(self._index_requirements('conf_all'), filepath, logging)
+            if result == -1:
                 self.logger.info(
                     'test_conf_plugins_requirements: Python package requirements for configured plugins not met'
                 )
-                return -1
+                return result
+        if self.install_direct_references(filepath):
+            result = 0
+        for requirements in self._conf_plugin_filelist:
+            plugin = os.path.basename(os.path.dirname(requirements))
+            for requirement in unmet_url_requirements(requirements):
+                self.logger.error(f"Plugin '{plugin}' will not be loaded, requirement is not installed: {requirement}")
+        return result
+
+    def _install_and_verify(self, req_type: str, filepath: str, logging=True, pip3_command=None) -> int:
+        """
+        Install a requirements file and tell whether a restart helps.
+
+        :param req_type: name of the file in the requirements directory which pip installs
+        :param filepath: requirements file which has to be met afterwards
+        :return: 0 to restart, 1 to continue without restart as the requirements stay unmet, -1 if pip failed
+        """
+        if not self.install_requirements(req_type, logging, pip3_command):
+            return -1
+        if self.test_requirements(filepath, logging):
+            return 0
+        message = f'Requirements in {filepath} are still not met after installing them - not restarting'
+        if logging:
+            self.logger.error(message)
+        else:
+            print(message)
+        return 1
+
+    def _index_requirements(self, req_type: str) -> str:
+        """
+        Return the name of the requirements file for the packages installed from the package index.
+
+        Writes a copy without the packages which are required by direct reference, if there are any.
+
+        :param req_type: name of a generated file in the requirements directory
+        :return: ``req_type``, or the name of the copy
+        """
+        directory = os.path.join(self._sh_dir, 'requirements')
+        with open(os.path.join(directory, req_type + '.txt'), encoding='utf8') as infile:
+            lines = infile.readlines()
+        parsed = (parse_direct_reference(line) for line in lines)
+        referenced = {reference.name for reference in parsed if reference and marker_applies(reference.marker)}
+        if not referenced:
+            return req_type
+        with open(os.path.join(directory, req_type + '_index.txt'), 'w', encoding='utf8') as outfile:
+            outfile.writelines(line for line in lines if requirement_name(line) not in referenced)
+        return req_type + '_index'
+
+    def install_direct_references(self, filepath: str) -> bool:
+        """
+        Install the unmet direct references of a requirements file, each package on its own.
+
+        A failure is logged and does not stop SmartHomeNG: the plugins needing the package are not loaded.
+        Packages referenced with differing URLs or refs are not installed.
+
+        :param filepath: requirements file
+        :return: True if a package was installed, so that SmartHomeNG has to be restarted
+        """
+        installed_any = False
+        for name, requirement in self.parse_requirementsfile(filepath).items():
+            references = requirement.get('references')
+            if not references:
+                continue
+            if len({reference.target for reference in references}) > 1:
+                self.logger.error(f"Not installing '{name}': it is required with differing URLs or refs")
+                continue
+            reference = references[0]
+            distribution = installed_distribution(name)
+            if distribution and is_satisfied(reference, distribution.origin):
+                self._warn_version_bounds(name, distribution.version, requirement)
+                continue
+            if reference.vcs == 'git' and shutil.which('git') is None:
+                self.logger.error(f"Cannot install '{reference.requirement}': git is not installed")
+                continue
+            if reference.vcs and reference.ref is None:
+                self.logger.warning(f"'{reference.requirement}' names no tag or commit and is never updated")
+            lines = list(dict.fromkeys(reference.requirement for reference in references))
+            # pip keeps an installed package of the same version, whatever URL or ref is asked for
+            if distribution and not self._pip_install(['--force-reinstall', '--no-deps', *lines]):
+                continue
+            if not self._pip_install(lines):
+                continue
+            distribution = installed_distribution(name)
+            if distribution and is_satisfied(reference, distribution.origin):
+                installed_any = True
+                self._warn_version_bounds(name, distribution.version, requirement)
+            else:
+                self.logger.error(f"'{reference.requirement}' is not met although pip reported success")
+        return installed_any
+
+    def _warn_version_bounds(self, name: str, version: str, requirement: Requirement) -> None:
+        """Warn if a package installed by direct reference is outside of the version bounds of other lines."""
+        minimum, maximum = requirement.get('min', '*'), requirement.get('max', '*')
+        too_old = minimum != '*' and not self._compare_versions(minimum, version, '<=')
+        too_new = maximum != '*' and not self._compare_versions(version, maximum, '<=')
+        if too_old or too_new:
+            self.logger.warning(f"'{name}' v{version} from its URL is outside of the required {minimum} - {maximum}")
+
+    def _pip_install(self, arguments: list[str]) -> bool:
+        """
+        Run ``pip install`` without a shell and without letting git ask for input.
+
+        :param arguments: options and requirements for ``pip install``
+        :return: True if pip succeeded
+        """
+        pip_command = self.get_pip_command()
+        command = [pip_command] if os.path.isfile(pip_command) else shlex.split(pip_command)
+        command += ['install', '--no-input', '--no-warn-script-location', *arguments]
+        if not is_virtualenv():
+            command.append('--user')
+        self.logger.info(f'> {shlex.join(command)}')
+        environment = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                encoding='utf-8',
+                errors='replace',
+                env=environment,
+                timeout=PIP_REFERENCE_TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.logger.error(f'{shlex.join(command)} failed: {e}')
+            return False
+        if result.returncode != 0:
+            self.logger.error(f'{shlex.join(command)} failed:\n{result.stderr}')
+        return result.returncode == 0
 
     def get_pip_command(self):
         """
@@ -420,7 +573,7 @@ class Shpypi:
 
     def install_requirements(self, req_type, logging=True, pip3_command=None):
         req_type_display = req_type
-        if req_type == 'conf_all':
+        if req_type.startswith('conf_all'):
             req_type_display = 'plugin'
         os.path.join(self._sh_dir, 'requirements', req_type + '.txt')
         if logging:
@@ -548,7 +701,7 @@ class Shpypi:
         :param file_path: pathname to file with python requirements
         :type file_path: str
 
-        :return: Requirements defined in the file
+        :return: canonical or lower case package name -> Requirement
         :rtype: dict
         """
 
@@ -556,6 +709,7 @@ class Shpypi:
         do_log = file_path.endswith('conf_all.txt')
 
         req_dict = {}
+        references: dict[str, list[DirectReference]] = {}
         try:
             fobj = open(file_path, encoding='utf8')
         except OSError:
@@ -563,6 +717,11 @@ class Shpypi:
 
         # process file
         for rline in fobj:
+            reference = parse_direct_reference(rline)
+            if reference:
+                if marker_applies(reference.marker):
+                    references.setdefault(reference.name, []).append(reference)
+                continue
             line_raw = self._remove_comments(rline)
 
             if len(line_raw) > 0:
@@ -625,6 +784,10 @@ class Shpypi:
             # self.logger.warning(" - {}: req_str = '{}', requirements = {}".format(pkg, req_dict[pkg], result_dict[pkg]))
         # self.logger.warning("parse_requirementsfile: result_dict = {}".format(result_dict))
 
+        for name, direct in references.items():
+            key = next((key for key in result_dict if canonical_name(key) == name), name)
+            result_dict[key] = {'min': '*', 'max': '*', **result_dict.get(key, {}), 'references': direct}
+
         return result_dict
 
     package_list = []  # list of packages - gets filled by get_packagelist()
@@ -678,6 +841,7 @@ class Shpypi:
         """
 
         self.package_list = []
+        self._direct_references = {}
 
         # process required base packages
         required_packages = self.parse_requirementsfile(os.path.join(self._sh_dir, 'requirements', 'base.txt'))
@@ -720,7 +884,11 @@ class Shpypi:
             if (
                 required_packages[pkg_name] != {}
             ):  # ignore empty requirements (e.g. requirement exists only for other Python version
+                references = required_packages[pkg_name].get('references')
                 index = self.set_packagedata(pkg_name, add=False)
+                if index is None and references:
+                    matches = (i for i, d in enumerate(self.package_list) if canonical_name(d['name']) == pkg_name)
+                    index = next(matches, None)
                 if index is not None:
                     package = self.package_list[index]
 
@@ -734,6 +902,8 @@ class Shpypi:
                     package['vers_req_max'] = required_packages[pkg_name].get('max', '*')
                     package['vers_req_msg'] = ''
                     package['vers_req_source'] = ''
+                    if references:
+                        self._mark_direct_reference(package, references)
 
         # process required doc-packages
         required_packages = self.parse_requirementsfile(os.path.join(self._sh_dir, 'doc', 'requirements.txt'))
@@ -806,10 +976,24 @@ class Shpypi:
         self.logger.info('get_packagelist: Returning sorted_package_list = {}'.format(sorted_package_list))
         return sorted_package_list
 
+    def _mark_direct_reference(self, package: dict, references: list[DirectReference]) -> None:
+        """
+        Fill the release data of a package required by URL, which PyPI knows nothing about.
+
+        :param package: entry of the package list
+        :param references: references which require the package
+        """
+        distribution = installed_distribution(package['name'])
+        satisfied = distribution is not None and any(is_satisfied(ref, distribution.origin) for ref in references)
+        self._direct_references[package['name']] = satisfied
+        # not '--': that stands for a lookup which is still pending
+        package['pypi_version'] = ''
+        package['pypi_version_not_available_msg'] = 'direct reference'
+
     def lookup_pypi_releasedata(self, pypi_available=True):
         self.logger.debug('lookup_pypi_releasedata: pypi_available={}'.format(pypi_available))
         for package in self.package_list:
-            if (package['is_required']) or True:
+            if package['name'] not in self._direct_references:
                 if pypi_available:
                     self.get_package_releases_data(package)
                     # scheduler.add(self, name, obj, prio=3, cron=None, cycle=None, value=None, offset=None, next=None, from_smartplugin=False):
@@ -844,7 +1028,7 @@ class Shpypi:
                 max_met = True
             else:
                 max_met = self._compare_versions(inst_vers, max, '<=')
-            if min_met and max_met:
+            if min_met and max_met and self._direct_references.get(package['name'], True):
                 package['vers_ok'] = True
             recent_met = self._compare_versions(inst_vers, recent, '==')
             if recent_met:
@@ -1186,6 +1370,8 @@ class Requirements_files:
         self.for_tests = for_tests
         self._conf_plugin_files = []
         self._conf_plugin_files_label = 'configured plugin '
+        # (file, requirement) of the last build: URL requirements of lib and modules
+        self.core_url_requirements: list[tuple[str, str]] = []
 
         self.shng_version = Version.format(version)
         vi = sys.version_info
@@ -1410,7 +1596,16 @@ class Requirements_files:
 
         return
 
-    def _read_requirementfile(self, fname, requirements, add_info):
+    def _read_requirementfile(self, fname, requirements, add_info, references=None):
+        """
+        Add the lines of a requirements file to the collected requirements.
+
+        :param fname: requirements file
+        :param requirements: line -> sources, extended by this file
+        :param add_info: description of the source
+        :param references: line -> (DirectReference, sources) for plugin files; None if the file
+                           must not require packages by URL
+        """
 
         package = ''.join((fname.split(os.sep))[-2:-1])
 
@@ -1422,12 +1617,25 @@ class Requirements_files:
                         info = add_info + "'" + package + "'"
                     else:
                         info = add_info + package
-                    requirements.setdefault(line.rstrip(), []).append(info)
+                    url = url_requirement(line)
+                    reference = parse_direct_reference(line)
+                    if url is None:
+                        requirements.setdefault(line.rstrip(), []).append(info)
+                    elif references is None:
+                        if add_info.startswith('SmartHomeNG'):
+                            self.core_url_requirements.append((fname, url))
+                        self.logger.error(f"{fname}: only plugins may require packages by URL, ignoring '{url}'")
+                    elif reference is None:
+                        self.logger.error(f"{fname}: a URL requirement is written 'name @ url', ignoring '{url}'")
+                    else:
+                        references.setdefault(reference.requirement, (reference, []))[1].append(info)
         return
 
     def __read_requirementfiles(self):
 
         requirements = {}
+        references = {}
+        self.core_url_requirements = []
 
         # Read requirements for core
         # self.logger.warning(f"__read_requirementfiles: self._core_files={self._core_files}")
@@ -1442,19 +1650,35 @@ class Requirements_files:
         # Read requirements for plugins
         # self.logger.warning(f"__read_requirementfiles: self._plugin_files={self._plugin_files}")
         for fname in self._plugin_files:
-            self._read_requirementfile(fname, requirements, 'plugin ')
+            self._read_requirementfile(fname, requirements, 'plugin ', references)
 
         # Read requirements for configured plugins
         # self.logger.warning(f"__read_requirementfiles: self._conf_plugin_files={self._conf_plugin_files}")
         for fname in self._conf_plugin_files:
-            self._read_requirementfile(fname, requirements, self._conf_plugin_files_label)
+            self._read_requirementfile(fname, requirements, self._conf_plugin_files_label, references)
 
         # Read user defined requirements for userfunctions (and logics)
         # self.logger.warning(f"__read_requirementfiles: self._user_files={self._user_files}")
         for fname in self._user_files:
             self._read_requirementfile(fname, requirements, 'user-defined ')
 
-        return requirements
+        return requirements, references
+
+    def _log_conflicting_references(self, references: dict) -> None:
+        """
+        Log the packages which plugins reference with differing URLs or refs.
+
+        :param references: line -> (DirectReference, sources)
+        """
+        packages = {}
+        for reference, sources in references.values():
+            if marker_applies(reference.marker):
+                targets = packages.setdefault(reference.name, {})
+                targets.setdefault(reference.target, []).append(f'{reference.requirement} ({", ".join(sources)})')
+        for name, targets in packages.items():
+            if len(targets) > 1:
+                required = '; '.join(line for lines in targets.values() for line in lines)
+                self.logger.error(f"Conflicting requirements for '{name}': {required}")
 
     def _consolidate_requirements(self, packagelist):
 
@@ -1569,7 +1793,7 @@ class Requirements_files:
         ofile.write('#   +--------------------------------------------------+\n')
         ofile.write('\n')
 
-    def _write_resultfile(self, selection, packagelist_consolidated, requirements):
+    def _write_resultfile(self, selection, packagelist_consolidated, requirements, references):
 
         for key in requirements:
             requirements[key] = sorted(requirements[key], key=lambda name: (len(name.split('.')), name))
@@ -1579,7 +1803,7 @@ class Requirements_files:
         filename = 'requirements' + os.sep + selection + '.txt'
         complete_filename = self.sh_basedir + os.sep + filename
 
-        if len(packagelist_consolidated) > 0:
+        if packagelist_consolidated or references:
             with open(complete_filename, 'w', encoding='utf8') as outfile:
                 self._write_header(outfile, filename)
 
@@ -1587,6 +1811,9 @@ class Requirements_files:
                     for req in pkg['used_by']:
                         outfile.write('# {}\n'.format(req))
                     outfile.write('{}\n\n'.format(pkg['requests']))
+                for line, (_, sources) in sorted(references.items()):
+                    outfile.writelines(f'# {source}\n' for source in sources)
+                    outfile.write(f'{line}\n\n')
         else:
             self.logger.error('_write_resultfile: packagelist_consolidated is empty'.format())
 
@@ -1617,7 +1844,9 @@ class Requirements_files:
         self.logger.debug("create_requirementsfile for '{}'".format(selection))
         self._build_filelists(selection)
 
-        requirements = self.__read_requirementfiles()
+        requirements, references = self.__read_requirementfiles()
+        if selection in ['conf_plugins', 'conf_all']:
+            self._log_conflicting_references(references)
 
         # build list of package requirement dicts
         packagelist = self._build_packagelist(requirements)
@@ -1632,4 +1861,4 @@ class Requirements_files:
             )
         )
 
-        return self._write_resultfile(selection, packagelist_consolidated, requirements)
+        return self._write_resultfile(selection, packagelist_consolidated, requirements, references)

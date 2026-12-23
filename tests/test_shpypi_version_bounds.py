@@ -46,3 +46,12 @@ def requirements_met(tmp_path, monkeypatch):
 )
 def test_exclusive_bounds(requirements_met, specifier, installed, expected):
     assert requirements_met(specifier, installed) is expected
+
+
+def test_requirement_for_another_python_version_is_not_required(tmp_path, monkeypatch):
+    monkeypatch.setattr('lib.shpypi._shpypi_instance', None)
+    shpypi = Shpypi(base=str(tmp_path), version='0.0.0', for_tests=True)
+    req_file = tmp_path / 'requirements.txt'
+    req_file.write_text('shng-no-such-package>=2.0;python_version<"3.0"\n', encoding='utf-8')
+
+    assert shpypi.test_requirements(str(req_file)) is True

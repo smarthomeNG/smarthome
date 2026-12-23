@@ -60,6 +60,33 @@ Je nach Umfang und Erfordernissen sind folgende optionale Dateien hinzuzufügen:
 +--------------------------+---------------------------------------------------------------------------------+
 
 
+Bibliotheken, die nicht auf PyPI sind
+-------------------------------------
+
+Ein Plugin kann in seiner ``requirements.txt`` ein Python Package mit einer URL angeben (PEP 508
+*direct reference*):
+
+.. code-block:: text
+
+   open3e @ git+https://github.com/open3e/open3e.git@v0.9.0
+
+Dabei gilt:
+
+- Die Form ist ``name @ url``, optional mit Marker. Ausgewertet wird nur ``python_version``
+  (``; python_version >= "3.11"``), andere Marker werden für diese Form nicht unterstützt. Eine URL ohne
+  Name (``git+https://...``) wird nicht installiert, und das Plugin wird nicht geladen.
+- Als Stand ist ein Tag oder Commit anzugeben. SmartHomeNG installiert das Package nur dann neu, wenn
+  sich URL oder Stand in der ``requirements.txt`` ändern. Ein Branch wird nicht aktualisiert.
+- Ist das Package nicht aus genau dieser URL installiert, wird das Plugin nicht geladen. Schlägt die
+  Installation fehl (kein Netz, kein ``git``), startet SmartHomeNG trotzdem.
+- Verlangen zwei Plugins dasselbe Package mit unterschiedlichen URLs oder Ständen, wird keines davon
+  installiert.
+- Solche Angaben sind nur für Plugins möglich. Stehen sie in ``lib`` oder ``modules``, bricht der Start
+  von SmartHomeNG ab, in ``functions`` und ``logics`` werden sie ignoriert.
+- Ein Plugin, das diese Form nutzt, muss in seiner ``plugin.yaml`` als ``sh_minversion`` mindestens
+  ``2.1.0`` angeben. Ältere Versionen von SmartHomeNG starten mit einer solchen Angabe immer wieder neu.
+
+
 .. important::
 
    Die erste Überschrift in der Datei ``user_doc.rst`` MUSS dem Short-Name des Plugins in Kleinbuchstaben

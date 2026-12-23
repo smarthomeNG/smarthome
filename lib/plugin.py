@@ -62,9 +62,11 @@ from types import ModuleType
 from typing import NamedTuple
 
 from importlib import import_module, reload
+from importlib.util import find_spec
 
 import lib.config
 import lib.translation as translation
+from lib.direct_reference import unmet_url_requirements
 from lib.model.smartplugin import SmartPlugin
 from lib.constants import (
     KEY_CLASS_NAME,
@@ -1145,6 +1147,8 @@ class PluginWrapper(threading.Thread):
         module = None
 
         try:
+            if self._has_unmet_references(plg_section, classpath):
+                return
             # exec("import {0}".format(classpath))
             module = import_module(classpath)
         except ImportError as e:
@@ -1219,6 +1223,25 @@ class PluginWrapper(threading.Thread):
             raise
         if not self._init_complete:
             self._discard_plugin()
+
+    def _has_unmet_references(self, plg_section: str, classpath: str) -> bool:
+        """
+        Log and report the URL requirements of the plugin's requirements.txt which are not installed.
+
+        :param plg_section: name of the plugin section
+        :param classpath: package of the plugin
+        :return: True if the plugin must not be loaded
+        """
+        spec = find_spec(classpath)
+        if spec is None or not spec.submodule_search_locations:
+            return False
+        directory = spec.submodule_search_locations[0]
+        unmet = unmet_url_requirements(os.path.join(directory, 'requirements.txt'))
+        for requirement in unmet:
+            logger.error(f"Plugin '{plg_section}' requirement is not installed: {requirement}")
+        if unmet:
+            logger.error(f"Plugin '{plg_section}' initialization failed, plugin not loaded")
+        return bool(unmet)
 
     def _discard_plugin(self) -> None:
         """Undo what the plugin registered before its initialization failed"""
