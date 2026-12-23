@@ -82,6 +82,10 @@ created items (`create_item()`, `sync_new_items()`), in order:
    `parse_item()` restoring it), recognised by `changed_by` no longer
    starting with `Init`.
 
+An item that fails in a pass is logged and collected as `ItemCreateError`;
+the other items are initialized. Startup continues with these errors,
+`create_item()` treats them as a failed creation.
+
 These are separate passes over *all* items of the batch, not folded into
 construction, specifically so that an item's `eval_trigger` can name another
 item defined later in the YAML tree — by the time pass 1 runs, every item
@@ -194,7 +198,8 @@ The same pass also handles the small set of "magic" `eval` shorthands —
 `and`, `or`, `sum`, `avg`, `max`, `min` — by rewriting `item._eval` from the
 keyword into an actual Python expression over its trigger items, e.g. `sum`
 over items `a` and `b` becomes the string `"sh.a() + sh.b()"` before it's
-ever handed to `eval()`.
+ever handed to `eval()`. The keyword is remembered in `item._eval_magic`, so
+that the expression can be rebuilt when a trigger item is created or removed.
 
 ## One write path, many entry points
 
@@ -221,9 +226,15 @@ outside that path, even where it might look like it does:
   `item._sh.scheduler.add(..., item.__call__, value={'value': ..., 'caller':
   'Timer'/'Autotimer'}, next=<time>)`. When the scheduler fires later, it
   simply calls the item, the same as any other caller would.
-- **`cycle` / `crontab`**: registered once at startup by
-  `init_start_scheduler()` (the second of the three startup passes), the
-  same way — the scheduler's job target is the `Item` object itself.
+- **`cycle` / `crontab`**: registered by `init_start_scheduler()`
+  (`_internal/_autotimer.py`, called in the scheduler pass), the same way —
+  the scheduler's job target is the `Item` object itself. If the cycle time
+  is calculated from other items, `item._update_cycle()` is registered as
+  method trigger on each of them and they are listed in
+  `item._cycle_references`. A change of one of them restarts the cycle job
+  with the new time and value; an invalid time is logged and the job keeps
+  the old one. `release_cycle_references()` ends this when the item is
+  edited or removed.
 
 The common thread: whatever decides *that* a value should change — a
 plugin, a logic, an eval result, a fade step, a fired timer, a cron
@@ -265,10 +276,12 @@ Two small objects live inside every `Item`, both created once in
 
 `_apply_config()` (`item.py`) is the single place YAML attributes turn into
 an item's runtime state. It's called from two places: once from
-`__init__()` when an item is first built, and again from `Items.edit_item()`
-when an item's configuration is changed at runtime — the same parsing logic
-either way, so there's exactly one implementation to keep correct, not two
-that can drift apart.
+`__init__()` when an item is first built, and again from
+`Item._parse_config()` when an item's configuration is changed at runtime.
+The latter applies it to a probe object and returns the resulting
+attributes, so `Items.edit_item()` can check a new configuration without
+touching the item. The parsing logic is the same either way, so there's
+exactly one implementation to keep correct, not two that can drift apart.
 
 It starts by resetting every config-derived attribute to its default —
 deliberately *not* touching the current value, history, children, lock, or
@@ -318,23 +331,40 @@ tree while SmartHomeNG is running:
   sibling items to wait for. Pre-existing items and logics whose trigger
   patterns match the new items are wired to them (see "Items created after
   startup"). `struct:` references in the new config are expanded here
-  (`_expand_struct_refs()`), since the YAML loader isn't involved.
+  (`_expand_struct_refs()`), since the YAML loader isn't involved. The item
+  file is written last. If any step fails, `create_item()` raises
+  `ValueError` and `_discard_new_items()` removes the new item and its
+  children again; missing parents it created before stay. A plugin that
+  fails in `parse_item()` is only logged (`bind_to_plugin()` in
+  `_internal/_lifecycle.py`), the item is created without it.
 - **`plan_item_sync()`** / **`sync_new_items()`** create the items that
   exist in the item files but not in the live tree, without a restart (see
   "Syncing new items from disk").
-- **`edit_item()`** changes an existing item's attributes *in place*, via
-  `_apply_config()`, instead of replacing the `Item` object. That matters
+- **`edit_item()`** changes an existing item's attributes *in place*
+  instead of replacing the `Item` object. That matters
   because other items hold direct references to this item (in their
   `_items_to_trigger`, from the dependency wiring above) — replacing the
   object would mean finding and rewriting every one of those references.
   Mutating in place means they simply keep pointing at the same object,
-  now with new behaviour. The item's own outgoing trigger registrations,
-  scheduler jobs and fade are torn down first; after `_apply_config()` the
-  three init passes re-run for it, and every loaded plugin gets
+  now with new behaviour. The new configuration is parsed and checked first
+  (`_parse_edited_config()`), so a refused edit raises `ValueError` and
+  changes nothing. Then the item's own outgoing trigger registrations,
+  scheduler jobs and fade are torn down, `_apply_edit()` sets the new
+  attributes and re-runs prerun, scheduler start and initial eval for the
+  item, and every loaded plugin gets
   `remove_item()` before and `parse_item()` after the change (plugins with
   `STOP_ON_ITEM_CHANGE` that have a stake in the edited attributes are
-  stopped and restarted around it). The cached value is re-cast to the
-  (possibly new) type.
+  stopped and restarted around it). The current value is re-cast to the
+  (possibly new) type, and the item file is written last. If one of these
+  steps fails, `_undo_edit()` restores attributes, value, triggers, plugin
+  bindings and the cycle/crontab job; running timers and a fade have ended
+  by then. An item may be defined in several item files; its
+  `_filename` only names the last one loaded, which may hold nothing but
+  child items. `current_config_for_edit()` therefore merges the attributes
+  of all files defining the item, and an edit writes each changed attribute
+  to the file whose definition is effective (`_persist_edited_config()`).
+  Remove, rename and copy likewise start from all defining files
+  (`_defining_nodes()`), never from `_filename` alone.
 - **`remove_item()`**, **`rename_item()`**, and **`copy_item()`** all have to
   deal with the fact that an item's path is also referenced as a *string* —
   inside other items' `eval`, `on_change`, `trigger`, `hysteresis_input`,
@@ -388,7 +418,9 @@ that point *into* the batch from outside it:
   `and`, `or`; remembered in `Item._eval_magic`) matched a batch item, the
   expression is rebuilt over all current matches by `build_magic_eval()`,
   the same function `init_prerun()` uses. An `eval` assigned at runtime
-  clears `_eval_magic` and is never rebuilt.
+  clears `_eval_magic` and is never rebuilt. Removing an item rebuilds the
+  magic evals of the items it triggered in the same way
+  (`_detach_from_magic_evals()` in `_internal/_lifecycle.py`).
 - `Logics.wire_new_items(batch)` registers every loaded logic whose
   `watch_item` patterns match a batch item. It does nothing while no
   `Logics` instance exists (items are loaded before logics at startup).

@@ -884,16 +884,26 @@ class Items:
             existing[key] = value
         return True
 
-    def _rename_target_filename(self, item, new_parent_obj, new_is_top_level, filename):
+    def _rename_target_filename(self, item: Item, new_parent: 'Item | Items', filename: str | None) -> str | None:
         """
-        File a persisted item's YAML node moves to on rename: *filename* if given, else the new
-        parent's file (non-top-level parent with one), else the item's own current file.
+        Return the yaml file the definition of a persisted item moves to on rename, None if it stays in its files
+
+        That is *filename* if given, else the file defining the new parent. An item already defined in the
+        parent's file stays in its files.
+
+        :param item: the item to be renamed
+        :param new_parent: the parent it gets, the Items instance for a top-level item
+        :param filename: explicitly requested file (basename without extension)
         """
         if filename:
             return filename
-        if not new_is_top_level and getattr(new_parent_obj, '_filename', None):
-            return new_parent_obj._filename
-        return item._filename
+        own_file = item._filename
+        if not isinstance(new_parent, Item) or not new_parent._filename or not own_file:
+            return None
+        parent_nodes = self._defining_nodes(new_parent.property.path, new_parent._filename)
+        parent_file = self._main_file(parent_nodes, new_parent._filename)
+        nodes = self._defining_nodes(item.property.path, own_file)
+        return None if parent_file in self._attribute_files(nodes, own_file) else parent_file
 
     def _check_persistable(self, filename, path):
         """
@@ -971,20 +981,47 @@ class Items:
             yf.setvalue(parent, None)
             parent = parent.rpartition('.')[0]
 
-    def _move_yaml_node(self, filename, old_path, new_path):
-        """Re-key the node at *old_path* in ``items_dir/<filename>.yaml`` to *new_path*; a file without that node is left alone."""
-        if not self._yaml_file_exists(filename):
-            return
-        yf = self._open_yaml(filename)
-        node = yf.getnode(old_path)
-        if node is None:
-            return
-        existing = yf.getnode(new_path)
-        if isinstance(existing, dict) and isinstance(node, dict):
-            node = self._merge_yaml_nodes(existing, node)
-        self._set_or_raise(yf, new_path, node, filename)
-        self._remove_yaml_node(yf, filename, old_path)
-        self._save_yaml_file(yf, filename)
+    def _move_item_nodes(self, old_path: str, new_path: str, filename: str, target: str | None) -> set[str]:
+        """
+        Move the definition of an item with its child items from *old_path* to *new_path* in all yaml files
+
+        :param old_path: path the item had
+        :param new_path: path the item has now
+        :param filename: the item's own file (basename without extension), '' if it has none
+        :param target: file that takes over the nodes of all files defining attributes of the item; files that
+            only hold child items keep them. None keeps every node in its file.
+        :return: the files whose node went to *target*
+        :raises ValueError: a file fails to parse or cannot hold *new_path*
+        """
+        files: dict[str, shyaml.yamlfile] = {}
+        nodes = self._defining_nodes(old_path, filename, files)
+        relocated = [name for name in self._attribute_files(nodes, filename) if name in nodes and name != target]
+        if target is None:
+            relocated = []
+
+        if target is not None and relocated:
+            # another file order must not change which definition is effective
+            self._drop_overridden_definitions(list(nodes.values()))
+            moved = nodes[relocated[0]]
+            for name in relocated[1:]:
+                self._merge_yaml_nodes(moved, nodes[name])
+            target_file = files[target] if target in files else self._open_yaml(target)
+            self._set_or_raise(target_file, new_path, moved, target)
+            if target not in nodes:
+                self._save_yaml_file(target_file, target)
+
+        # the target is written first: a failing write must not have removed the old definition already
+        for name in sorted(nodes, key=lambda name: name != target):
+            yf = files[name]
+            if name not in relocated:
+                node = nodes[name]
+                existing = yf.getnode(new_path)
+                if isinstance(existing, dict):
+                    node = self._merge_yaml_nodes(existing, node)
+                self._set_or_raise(yf, new_path, node, name)
+            self._remove_yaml_node(yf, name, old_path)
+            self._save_yaml_file(yf, name)
+        return set(relocated)
 
     @staticmethod
     def _merge_yaml_nodes(base, extra):
@@ -1001,6 +1038,174 @@ class Items:
         """Set *node* at *path* in the loaded yamlfile *yf*, raising ValueError if the file cannot hold it; None writes nothing."""
         if node is not None and not yf.setvalue(path, node):
             raise ValueError(f"Item '{path}' cannot be persisted to '{filename}.yaml': an ancestor is not an item")
+
+    def _defining_nodes(
+        self, path: str, filename: str, files: dict[str, shyaml.yamlfile] | None = None
+    ) -> dict[str, dict]:
+        """
+        Return the mappings that define the item at *path*, by yaml file (basename without extension).
+
+        An item may be defined in several files. They are listed in the order in which they are loaded at
+        startup, so a later one overrides the attributes of an earlier one. Files that hold the item only as
+        a container of child items are included. Only files whose text has every segment of *path* as a key are parsed.
+
+        :param path: full path of the item
+        :param filename: the item's own file; other files that fail to parse are skipped, as at startup
+        :param files: if given, receives the loaded yamlfile of each returned mapping, by the same key
+        :raises ValueError: if the item's own file fails to parse
+        """
+        items_dir = self._sh._items_dir
+        batch = self._yaml_batch_files or {}
+        filenames = set(batch)
+        if os.path.isdir(items_dir):
+            filenames.update(
+                name.removesuffix(shyaml.YAML_FILE)
+                for name in os.listdir(items_dir)
+                if name.endswith(shyaml.YAML_FILE) and not name.startswith('.')
+            )
+
+        keys = [re.compile(re.escape(segment.encode()) + rb'[\'"]?\s*:') for segment in path.split('.')]
+        nodes = {}
+        for name in sorted(filenames, key=lambda name: name + shyaml.YAML_FILE):
+            try:
+                if name != filename and name not in batch:
+                    with open(os.path.join(items_dir, name + shyaml.YAML_FILE), 'rb') as fh:
+                        text = fh.read()
+                    if not all(key.search(text) for key in keys):
+                        continue
+                yf = self._open_yaml(name)
+            except (OSError, ValueError) as e:
+                if name == filename:
+                    raise
+                self.logger.warning(f"Item '{path}': '{name}.yaml' is skipped: {e}")
+                continue
+            node = yf.getnode(path)
+            if isinstance(node, dict):
+                nodes[name] = node
+                if files is not None:
+                    files[name] = yf
+        return nodes
+
+    @staticmethod
+    def _merge_attributes(nodes: Iterable[Mapping[str, object]]) -> dict[str, object]:
+        """
+        Merge the attributes of the mappings defining one item, without its child items, like lib.config.merge()
+
+        The last definition of an attribute wins; a list starting with ``merge*`` is appended to an earlier list.
+
+        :param nodes: the mappings, in the order in which their files are loaded
+        :return: independent copy of the merged attributes
+        """
+        nodes = list(nodes)
+        children = {key for node in nodes for key, value in node.items() if isinstance(value, dict)}
+        merged: dict[str, object] = {}
+        for node in nodes:
+            for key, value in node.items():
+                if key in children:
+                    continue
+                merged[key] = copy.deepcopy(Items._effective_value(merged.get(key), value))
+        return merged
+
+    @staticmethod
+    def _effective_value(earlier: object, value: object) -> object:
+        """Return what *value* gives after a definition *earlier* of the same attribute in a file loaded before."""
+        if isinstance(earlier, list) and isinstance(value, list) and value and value[0] == 'merge*':
+            return [entry for entry in earlier if entry != 'merge*'] + value[1:]
+        return value
+
+    @staticmethod
+    def _drop_overridden_definitions(nodes: list[dict]) -> None:
+        """
+        Leave only the effective definition of each attribute in the mappings defining one item and its child items
+
+        Afterwards the order in which their files are loaded does not matter any more.
+
+        :param nodes: the mappings, in the order in which their files are loaded; changed in place
+        """
+        for key in {key for node in nodes for key in node}:
+            holders = [node for node in nodes if key in node]
+            if len(holders) < 2:
+                continue
+            children = [node[key] for node in holders if isinstance(node[key], dict)]
+            if children:
+                for node in holders:
+                    if node[key] is None:
+                        del node[key]
+                Items._drop_overridden_definitions(children)
+                continue
+            value = holders[0][key]
+            for node in holders[1:]:
+                value = Items._effective_value(value, node[key])
+            for node in holders[:-1]:
+                del node[key]
+            holders[-1][key] = value
+
+    @staticmethod
+    def _attribute_files(nodes: Mapping[str, dict], filename: str) -> list[str]:
+        """
+        Return the files that define attributes of an item, in load order; the item's own file if there is none
+
+        :param nodes: result of _defining_nodes()
+        :param filename: the item's own file (basename without extension)
+        """
+        attributes = Items._merge_attributes(nodes.values())
+        return [name for name, node in nodes.items() if any(key in attributes for key in node)] or [filename]
+
+    @staticmethod
+    def _main_file(nodes: Mapping[str, dict], filename: str) -> str:
+        """
+        Return the file new attributes of an item belong to: the one defining ``type``, else the last one
+        defining any attribute, else the item's own file
+
+        :param nodes: result of _defining_nodes()
+        :param filename: the item's own file (basename without extension)
+        """
+        attribute_files = Items._attribute_files(nodes, filename)
+        return next((name for name in reversed(attribute_files) if 'type' in nodes.get(name, ())), attribute_files[-1])
+
+    def _persist_edited_config(self, path: str, filename: str, config: Mapping[str, object]) -> None:
+        """
+        Write the edited attributes of a persisted item to the yaml files that define it
+
+        A changed attribute is written to the file whose definition is effective, a removed one is removed
+        from every file. A new attribute goes to the item's _main_file(). Child items and files without a
+        change are left alone.
+
+        :param path: full path of the item
+        :param filename: the item's own file (basename without extension)
+        :param config: complete new attribute configuration
+        :raises ValueError: a file fails to parse or cannot hold the item
+        """
+        files = {}
+        nodes = self._defining_nodes(path, filename, files)
+        if not nodes:
+            self._write_to_yaml_file(filename, path, config)
+            return
+
+        old_config = self._merge_attributes(nodes.values())
+        definitions = {key: name for name, node in nodes.items() for key in node if key in old_config}
+        main_file = self._main_file(nodes, filename)
+        if main_file not in nodes:
+            main_file = list(nodes)[-1]
+
+        changed_files = set()
+        for name, node in nodes.items():
+            for key in [key for key in node if key in old_config and key not in config]:
+                if node[key] is None and self.return_item(f'{path}.{key}') is not None:
+                    continue
+                del node[key]
+                changed_files.add(name)
+        for key, value in config.items():
+            old_value = old_config.get(key, _MISSING)
+            if old_value == value and isinstance(old_value, bool) == isinstance(value, bool):
+                continue
+            name = definitions.get(key, main_file)
+            nodes[name][key] = value
+            changed_files.add(name)
+
+        for name in nodes:
+            if name in changed_files:
+                self._save_yaml_file(files[name], name)
 
     def _preserve_existing_children(self, filename, path, config, live_only=False):
         """
@@ -1163,8 +1368,7 @@ class Items:
             item._value = ITEM_DEFAULTS[item._type]
 
         if item._filename:
-            merged_config = self._preserve_existing_children(item._filename, item.property.path, config)
-            self._write_to_yaml_file(item._filename, item.property.path, merged_config)
+            self._persist_edited_config(item.property.path, item._filename, config)
 
     def _undo_edit(self, item: Item, previous: Mapping[str, object], notify_plugins: bool) -> None:
         """
@@ -1211,6 +1415,9 @@ class Items:
         *item* live on THIS item's own _items_to_trigger list, which an
         edit never resets — they survive an edit untouched, with no
         special-case code needed here.
+
+        An item defined in several yaml files stays spread over them, see
+        _persist_edited_config() for the file each attribute is written to.
 
         *config* is checked before anything is changed, so a refused edit
         leaves the item exactly as it was. If the edit fails later (e.g. the
@@ -1341,20 +1548,19 @@ class Items:
         same yaml file as their parent (each item tracks its own
         ``_filename`` independently), so this can't be handled as a side
         effect of removing the parent's own yaml node; every descendant is
-        removed individually, deepest first, each via its own source file.
+        removed individually, deepest first, from every file defining it.
 
         A plugin that stops itself because it used a removed item is started
         again, once for the whole operation.
 
         :param item: The item to delete
         :param persist: If True (default), also remove the item's entry
-                         from the yaml file it was defined in (``item.
-                         property.defined_in``/``item._filename``), if any.
+                         from the yaml files defining it, if any.
                          Works for any item with a known source file, not
                          only ones created via create_item(persist=True) —
                          deliberately generic. No-op if the item has no
                          known source file. Applies to every removed
-                         descendant too, each using its own source file.
+                         descendant too.
         :param recursive: If True, also remove every sub-item first
                            (deepest first). If False (default) and *item*
                            has sub-items, raises ValueError instead of
@@ -1375,20 +1581,24 @@ class Items:
 
         running_plugins = [p for p in item.plugins.return_plugins() if getattr(p, 'alive', False)]
         path = item.property.path
+        from_files = persist and any(descendant._filename for descendant in _flatten_with_children(item))
+        filenames = list(self._defining_nodes(path, '')) if from_files else []
         try:
-            self._remove_item_tree(item, persist)
+            with self._yaml_batch():
+                self._remove_item_tree(item, persist, filenames)
         finally:
             self._resume_plugins(running_plugins, f"removal of item '{path}'")
 
-    def _remove_item_tree(self, item, persist):
+    def _remove_item_tree(self, item: Item, persist: bool, filenames: list[str]) -> None:
         """
         Remove *item* and all its sub-items, deepest first; plugins using them are left stopped
 
         :param item: the item to remove
         :param persist: also remove the entries from the yaml files, see remove_item()
+        :param filenames: the yaml files (basename without extension) that may define any of the items
         """
         for child in list(item.return_children()):
-            self._remove_item_tree(child, persist)
+            self._remove_item_tree(child, persist, filenames)
 
         path = item.property.path
         source_filename = item._filename
@@ -1409,6 +1619,9 @@ class Items:
 
         if persist and source_filename:
             self._remove_from_yaml_file(source_filename, path)
+            for filename in filenames:
+                if filename != source_filename:
+                    self._remove_attributes_from_yaml_file(filename, path)
 
     @_exclusive_item_operation
     def rename_item(self, item, new_path, filename=None):
@@ -1426,12 +1639,12 @@ class Items:
         same scoping philosophy as edit_item(), adapted for the fact that
         a rename has no old/new attribute config to diff.
 
-        If the item is persisted, its YAML node moves to: *filename* if
-        given explicitly; otherwise the new parent's file, if the new
-        parent is a real (non-top-level) Item with one; otherwise the
-        item's own current file unchanged (same-file rename, the
-        original v1 behavior). A non-persisted item is never persisted
-        as a side effect of a move.
+        If the item is persisted, its YAML nodes with attributes move to:
+        *filename* if given explicitly; otherwise the new parent's file, if
+        the new parent is a real (non-top-level) Item with one that does
+        not define the item already; otherwise they stay in their files.
+        Files that only hold child items of the item always keep them. A
+        non-persisted item is never persisted as a side effect of a move.
 
         :param item: The item to rename/move
         :param new_path: The item's new full path — same parent segment
@@ -1472,16 +1685,19 @@ class Items:
         if check_item_name_collision(self._sh, objects_to_check, leaf_attr, new_path):
             raise ValueError(f"Item '{old_path}' cannot be renamed to '{new_path}': name collision")
 
+        # descendants may be persisted without the item itself
+        source_files = {d._filename for d in _flatten_with_children(item) if d._filename}
         target_filename = None
-        if item._filename:
-            target_filename = self._rename_target_filename(item, new_parent_obj, new_is_top_level, filename)
-            self._check_persistable(item._filename, old_path)
-            self._check_persistable(target_filename, new_path)
-
-        # descendants defined in files other than the item's own keep their file; their nodes follow the new path
-        child_files = sorted({d._filename for d in _flatten_with_children(item) if d._filename} - {item._filename})
-        for child_file in child_files:
-            self._check_persistable(child_file, new_path)
+        if source_files:
+            for source_file in sorted(source_files):
+                self._check_persistable(source_file, old_path)
+            if item._filename:
+                target_filename = self._rename_target_filename(item, new_parent_obj, filename)
+            new_files = set(self._defining_nodes(old_path, item._filename or ''))
+            if target_filename is not None:
+                new_files.add(target_filename)
+            for new_file in sorted(new_files):
+                self._check_persistable(new_file, new_path)
 
         old_is_top_level = item._is_top_of_item_tree()
         old_parent_obj = self if old_is_top_level else item.return_parent()
@@ -1565,28 +1781,13 @@ class Items:
         finally:
             self._resume_plugins(paused_plugins, f"rename of item '{old_path}'")
 
-        if target_filename is not None:
-            if target_filename == item._filename:
-                self._move_yaml_node(item._filename, old_path, new_path)
-            else:
-                old_yf = self._open_yaml(item._filename) if self._yaml_file_exists(item._filename) else None
-                node = old_yf.getnode(old_path) if old_yf is not None else None
-
-                # new location first: a failing write must not have removed the old definition already
-                new_yf = self._open_yaml(target_filename)
-                self._set_or_raise(new_yf, new_path, node, target_filename)
-                self._save_yaml_file(new_yf, target_filename)
-
-                if old_yf is not None:
-                    self._remove_yaml_node(old_yf, item._filename, old_path)
-                    self._save_yaml_file(old_yf, item._filename)
-
+        if source_files:
+            relocated = self._move_item_nodes(old_path, new_path, item._filename or '', target_filename)
+            if target_filename is not None:
+                relocated.add(item._filename)
                 for descendant in _flatten_with_children(item):
-                    if descendant._filename not in child_files:
+                    if descendant._filename in relocated:
                         descendant._filename = target_filename
-
-        for child_file in child_files:
-            self._move_yaml_node(child_file, old_path, new_path)
 
         report = self._rewrite_references(old_path, new_path)
 
@@ -1608,7 +1809,8 @@ class Items:
         never touches children. A non-persisted source raises ValueError.
 
         The copy is written to *filename* if given, otherwise to the
-        SOURCE item's own file — deliberately not the new parent's file
+        SOURCE item's own file (the one defining its ``type``, if it is
+        defined in several) — deliberately not the new parent's file
         the way rename_item() defaults when moving, since a copy is
         meant to be "the same config, elsewhere," not adopt its new
         neighbourhood's file.
@@ -1679,14 +1881,16 @@ class Items:
         if not item._filename:
             raise ValueError(f"Item '{old_path}' cannot be copied: only persisted items can be copied")
 
-        if not self._yaml_file_exists(item._filename):
-            raise ValueError(f"Item '{old_path}' cannot be copied: source file '{item._filename}' not found")
-
-        node = self._open_yaml(item._filename).getnode(old_path)
-        if not isinstance(node, dict):
+        nodes = self._defining_nodes(old_path, item._filename)
+        if not nodes:
             raise ValueError(f"Item '{old_path}' cannot be copied: no config found at its current path")
 
-        config = copy.deepcopy(node)
+        source_filename = self._main_file(nodes, item._filename)
+        definitions = copy.deepcopy(list(nodes.values()))
+        self._drop_overridden_definitions(definitions)
+        config = definitions[0]
+        for definition in definitions[1:]:
+            self._merge_yaml_nodes(config, definition)
         if not include_children:
             config = {key: value for key, value in config.items() if not isinstance(value, dict)}
 
@@ -1700,7 +1904,7 @@ class Items:
             new_path,
             config,
             persist=True,
-            filename=filename or item._filename,
+            filename=filename or source_filename,
             create_missing_parents=create_missing_parents,
         )
         return copied_item, report
@@ -2122,6 +2326,24 @@ class Items:
         self._remove_yaml_node(yf, filename, path)
         self._save_yaml_file(yf, filename)
 
+    def _remove_attributes_from_yaml_file(self, filename: str, path: str) -> None:
+        """
+        Remove the attributes of the removed item at *path* from ``items_dir/<filename>.yaml``, and its node
+        unless that still holds child items, i.e. items that are not loaded yet
+
+        :param filename: basename (without extension) of the file to edit
+        :param path: full path of the removed item
+        """
+        yf = self._open_yaml(filename)
+        node = yf.getnode(path)
+        if not isinstance(node, dict):
+            return
+        for key in [key for key, value in node.items() if not isinstance(value, dict)]:
+            del node[key]
+        if not node:
+            self._remove_yaml_node(yf, filename, path)
+        self._save_yaml_file(yf, filename)
+
     @staticmethod
     def _rewrite_sh_path_reference(text, old_path, new_path):
         """
@@ -2377,9 +2599,9 @@ class Items:
         like eval/trigger/type live in dedicated fields, not item.conf,
         see Item._apply_config()).
 
-        If *item* is persisted, its on-disk YAML entry IS that complete
-        config (exactly what create_item()/edit_item() last wrote there)
-        — used directly, with any child-item blocks (dict-valued keys)
+        If *item* is persisted, its on-disk YAML entries ARE that complete
+        config: those of all files defining the item are merged as at
+        startup, with any child-item blocks (dict-valued keys)
         stripped, since edit_item() handles children separately. If not
         persisted, falls back to reading the known core fields plus
         item.conf — accurate for every attribute find_references() can
@@ -2398,10 +2620,9 @@ class Items:
         :rtype: dict
         """
         if item._filename:
-            if self._yaml_file_exists(item._filename):
-                existing = self._open_yaml(item._filename).getnode(item.property.path)
-                if isinstance(existing, dict):
-                    return {key: value for key, value in existing.items() if not isinstance(value, dict)}
+            nodes = self._defining_nodes(item.property.path, item._filename)
+            if nodes:
+                return self._merge_attributes(nodes.values())
 
         config = dict(item.conf)
         config.pop(KEY_INSTANCE, None)

@@ -223,5 +223,250 @@ class TestNullItemNodeGate(_MultiFileBase):
         self.assertIsNone(self._file_data('fa')['a']['name'])
 
 
+class _SpanningBase(_MultiFileBase):
+    """Loads item files as at startup and compares the live tree with the one after a restart."""
+
+    def load(self, **files):
+        """Write the item files (name -> yaml text) and load them as at startup."""
+        for name, text in files.items():
+            self.write_file(name, text)
+        self._reload()
+
+    def _reload(self):
+        _reset()
+        self.sh = MockSmartHome()
+        self.sh._items_dir = self.tmpdir.name
+        self.items = self.sh.items
+        with tempfile.TemporaryDirectory() as empty:
+            self.items.load_itemdefinitions(empty + os.sep, self.tmpdir.name + os.sep, empty, empty)
+
+    def _text(self, name):
+        with open(os.path.join(self.tmpdir.name, name + '.yaml')) as fh:
+            return fh.read()
+
+    def _data(self, name):
+        return YAML(typ='safe').load(self._text(name))
+
+    def _attributes(self):
+        """{path: attributes} of all live items."""
+        paths = [item.property.path for item in self.items.return_items()]
+        return {path: dict(self.items.get_source_config(path)) for path in paths}
+
+    def assert_restart_keeps_the_tree(self):
+        live = self._attributes()
+        self._reload()
+        self.assertEqual(live, self._attributes())
+
+
+class TestEditSpanningItem(_SpanningBase):
+    """An item defined in several files: its edit form shows all attributes, an edit changes each one where it is defined."""
+
+    def _config(self, path='a'):
+        return self.items.current_config_for_edit(self.items.return_item(path))
+
+    def _edit(self, config, path='a'):
+        """Edit the item, then check that a restart gives the same attributes as the edit."""
+        self.items.edit_item(self.items.return_item(path), config)
+        self.assertEqual(config, self._config(path))
+        live = dict(self.items.get_source_config(path))
+        self._reload()
+        self.assertEqual(live, self.items.get_source_config(path))
+
+    def test_config_is_complete_if_the_last_file_only_holds_children(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    b:\n        type: num\n')
+
+        self.assertEqual({'type': 'num', 'name': 'x'}, self._config())
+
+    def test_config_merges_the_attributes_of_all_files_and_the_last_file_wins(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    name: z\n    remark: r\n')
+
+        self.assertEqual({'type': 'num', 'name': 'z', 'remark': 'r'}, self._config())
+
+    def test_config_leaves_out_a_null_node_of_a_child_defined_elsewhere(self):
+        self.load(fa='a:\n    type: num\n    b:\n', fz='a:\n    b:\n        type: num\n')
+
+        self.assertEqual({'type': 'num'}, self._config())
+        self._edit({'type': 'str'})
+        self.assertIsNotNone(self.items.return_item('a.b'))
+
+    def test_edit_leaves_a_file_with_only_children_alone(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    b:\n        type: num\n')
+        before = self._text('fz')
+
+        self._edit({'type': 'str', 'remark': 'new'})
+
+        self.assertEqual(before, self._text('fz'))
+        self.assertEqual({'a': {'type': 'str', 'remark': 'new'}}, self._data('fa'))
+
+    def test_edit_changes_each_attribute_in_the_file_defining_it(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    remark: r\n    my_attr: m\n')
+
+        self._edit({'type': 'num', 'name': 'y', 'remark': 's', 'my_attr': 'm', 'my_new': 'n'})
+
+        self.assertEqual({'a': {'type': 'num', 'name': 'y', 'my_new': 'n'}}, self._data('fa'))
+        self.assertEqual({'a': {'remark': 's', 'my_attr': 'm'}}, self._data('fz'))
+
+    def test_edit_of_an_attribute_defined_twice_changes_the_effective_definition(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    name: z\n')
+
+        self._edit({'type': 'num', 'name': 'new'})
+
+        self.assertEqual('x', self._data('fa')['a']['name'])
+        self.assertEqual('new', self._data('fz')['a']['name'])
+
+    def test_removed_attribute_is_removed_from_every_file(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    name: z\n    remark: r\n')
+
+        self._edit({'type': 'num', 'remark': 'r'})
+
+        self.assertNotIn('name', self._data('fa')['a'])
+        self.assertNotIn('name', self._data('fz')['a'])
+
+    def test_removing_all_attributes_of_a_file_keeps_the_item(self):
+        self.load(fa='a:\n    type: num\n', fz='a:\n    remark: r\n')
+
+        self._edit({'type': 'num'})
+
+        self.assertEqual(['a'], load_item_paths(self.tmpdir.name))
+
+    def test_list_continued_with_a_merge_marker_is_edited_as_one_list(self):
+        self.load(fa='a:\n    type: num\n    my_list:\n    - one\n', fz="a:\n    my_list:\n    - 'merge*'\n    - two\n")
+
+        self.assertEqual(['one', 'two'], self._config()['my_list'])
+        self._edit({'type': 'num', 'my_list': ['one', 'three']})
+
+    def test_unparsable_other_file_does_not_block_the_edit(self):
+        self.load(fa='a:\n    type: num\n', fz='a: [\n')
+
+        self.items.edit_item(self.items.return_item('a'), {'type': 'str'})
+
+        self.assertEqual({'a': {'type': 'str'}}, self._data('fa'))
+
+    def test_references_in_a_spanning_item_follow_a_rename(self):
+        self.load(
+            fa='a:\n    type: num\n    eval: sh.t()\n    eval_trigger: t\n',
+            fz='a:\n    b:\n        type: num\nt:\n    type: num\n',
+        )
+
+        self.items.rename_item(self.items.return_item('t'), 'u')
+
+        self.assertEqual({'type': 'num', 'eval': 'sh.u()', 'eval_trigger': 'u'}, self._data('fa')['a'])
+
+
+class TestRemoveSpanningItem(_SpanningBase):
+    """Removing an item removes its definition from every file."""
+
+    def test_removed_tree_stays_removed_after_a_restart(self):
+        self.load(
+            fa='a:\n    type: num\n    b:\n        name: x\nt:\n    type: num\n',
+            fz='a:\n    b:\n        type: num\nu:\n    type: num\n',
+        )
+
+        self.items.remove_item(self.items.return_item('a'), recursive=True)
+
+        self.assertEqual(['t', 'u'], load_item_paths(self.tmpdir.name))
+
+    def test_child_that_is_not_loaded_yet_stays_in_the_other_file(self):
+        self.load(fa='a:\n    type: num\n', fz='a:\n    name: x\n')
+        self.write_file('fa', 'a:\n    type: num\n    new:\n        type: num\n')
+
+        self.items.remove_item(self.items.return_item('a'))
+
+        self.assertEqual({'a': {'new': {'type': 'num'}}}, self._data('fa'))
+
+    def test_remove_without_persist_changes_no_file(self):
+        self.load(fa='a:\n    type: num\n', fz='a:\n    name: x\n')
+        before = self._text('fa'), self._text('fz')
+
+        self.items.remove_item(self.items.return_item('a'), persist=False)
+
+        self.assertEqual(before, (self._text('fa'), self._text('fz')))
+
+
+class TestRenameSpanningItem(_SpanningBase):
+    """A renamed or moved item keeps all its attributes, wherever they are defined."""
+
+    def _rename(self, new_path, path='a', filename=None):
+        self.items.rename_item(self.items.return_item(path), new_path, filename=filename)
+        self.assert_restart_keeps_the_tree()
+
+    def test_rename_follows_in_every_file(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fz='a:\n    name: z\n    b:\n        type: num\n')
+
+        self._rename('q')
+
+        self.assertEqual({'q': {'type': 'num', 'name': 'x'}}, self._data('fa'))
+        self.assertEqual({'q': {'name': 'z', 'b': {'type': 'num'}}}, self._data('fz'))
+
+    def test_move_under_a_parent_in_a_later_file_keeps_the_effective_values(self):
+        self.load(
+            fa='a:\n    type: num\n    name: x\n    b:\n        type: num\n        name: bx\n',
+            fm='a:\n    name: z\n    b:\n        name: bz\n',
+            fz='t:\n    type: num\n',
+        )
+
+        self._rename('t.a')
+
+        self.assertEqual('z', self.items.get_source_config('t.a')['name'])
+        self.assertEqual('bz', self.items.get_source_config('t.a.b')['name'])
+
+    def test_move_into_a_given_file_leaves_files_with_only_children(self):
+        self.load(fa='a:\n    type: num\n    name: x\n', fb='a:\n    b:\n        type: num\n', fc='a:\n    name: z\n')
+
+        self._rename('q', filename='fz')
+
+        self.assertEqual({'q': {'type': 'num', 'name': 'z'}}, self._data('fz'))
+        self.assertEqual({'q': {'b': {'type': 'num'}}}, self._data('fb'))
+        self.assertEqual(['fb.yaml', 'fz.yaml'], sorted(os.listdir(self.tmpdir.name)))
+
+    def test_child_attributes_in_a_staying_file_keep_their_precedence(self):
+        self.load(
+            fa='a:\n    type: num\n    b:\n        type: num\n        name: old\n', fb='a:\n    b:\n        name: new\n'
+        )
+
+        self._rename('q', filename='fz')
+
+        self.assertEqual('new', self.items.get_source_config('q.b')['name'])
+
+    def test_rename_below_a_spanning_parent_keeps_the_item_in_its_files(self):
+        self.load(
+            fa='p:\n    type: num\n    c:\n        type: num\n',
+            fz='p:\n    c:\n        name: x\n    d:\n        type: num\n',
+        )
+
+        self._rename('p.e', path='p.c')
+
+        self.assertEqual({'type': 'num'}, self._data('fa')['p']['e'])
+        self.assertEqual({'name': 'x'}, self._data('fz')['p']['e'])
+
+
+class TestCopySpanningItem(_SpanningBase):
+    """A copy has all attributes and children of the source, in one file."""
+
+    FILES = {
+        'fa': 'a:\n    type: num\n    name: x\n    my_list:\n    - one\n    b:\n        type: num\n',
+        'fz': "a:\n    name: z\n    my_list:\n    - 'merge*'\n    - two\n    b:\n        name: bz\n    c:\n        type: num\n",
+    }
+
+    def test_copy_is_complete_and_leaves_the_source_alone(self):
+        self.load(**self.FILES)
+
+        self.items.copy_item(self.items.return_item('a'), 'q')
+
+        self.assertEqual({'type': 'num', 'name': 'z', 'my_list': ['one', 'two']}, self.items.get_source_config('q'))
+        self.assertEqual({'type': 'num', 'name': 'bz'}, self.items.get_source_config('q.b'))
+        self.assertIsNotNone(self.items.return_item('q.c'))
+        self.assertEqual(['one'], self._data('fa')['a']['my_list'])
+        self.assertNotIn('q', self._data('fz'))
+        self.assert_restart_keeps_the_tree()
+
+    def test_copy_without_children_has_all_attributes(self):
+        self.load(**self.FILES)
+
+        self.items.copy_item(self.items.return_item('a'), 'q', include_children=False)
+
+        self.assertEqual({'type': 'num', 'name': 'z', 'my_list': ['one', 'two']}, self._data('fa')['q'])
+
+
 if __name__ == '__main__':
     unittest.main()
