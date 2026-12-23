@@ -109,6 +109,7 @@ class Protocol:
     sv_update_series = {}
     clients = []
     proto = 4.1
+    _lookups = set()  # running hostname lookups; referenced so the tasks are not garbage collected
     _series_lock = threading.Lock()
 
     janus_queue = None  # var that holds the queue betweed threaded and async
@@ -212,10 +213,9 @@ class Protocol:
         client_ip = websocket.remote_address[0]
         self.sv_clients[client_addr] = {}
         self.sv_clients[client_addr]['websocket'] = websocket
-        try:
-            self.sv_clients[client_addr]['hostname'] = socket.gethostbyaddr(client_ip)[0]
-        except Exception:
-            pass
+        lookup = asyncio.create_task(self._resolve_hostname(self.sv_clients[client_addr], client_ip))
+        self._lookups.add(lookup)
+        lookup.add_done_callback(self._lookups.discard)
         self.sv_clients[client_addr]['sw'] = ''
         self.logger.info(f'Client {self.build_log_info(client_addr)} started')
         self.sv_clients[client_addr]['sw'] = "'some_visu'"
@@ -398,6 +398,29 @@ class Protocol:
 
         self.logger.info(f'Client {self.build_log_info(client_addr)} stopped')
         return  # smartVISU_protocol_v4
+
+    async def _resolve_hostname(self, client, client_ip):
+        """
+        Look up the hostname of a client without blocking the event loop
+
+        :param client: entry of the client in sv_clients
+        :param client_ip: ip address of the client
+        """
+        try:
+            host = await asyncio.get_running_loop().run_in_executor(None, socket.gethostbyaddr, client_ip)
+        except OSError:
+            return
+        if not client.get('hostname'):
+            client['hostname'] = host[0]
+
+    def _websocket_of(self, client_addr):
+        """
+        Connection of a client
+
+        :param client_addr: address of the client (visu)
+        :return: websocket, or None if the client is not connected anymore
+        """
+        return self.sv_clients.get(client_addr, {}).get('websocket')
 
     def sv_cancel_all_abos(self, client_addr):
         """
@@ -631,31 +654,14 @@ class Protocol:
             series_list = list(self.sv_update_series.keys())
             self.logger.info(f'update_all_series: {series_list=}')
             for client_addr in series_list:
-                self.logger.dbgmed(f'update_all_series: Updating client {self.build_log_info(client_addr)}')
-                if (client_addr in self.sv_clients) and client_addr not in remove:
-                    replys = await self.loop.run_in_executor(None, self.update_series, client_addr)
-                    self.logger.dbgmed(f' - Updating {client_addr},  {replys=}...')
-                    websocket = self.sv_clients[client_addr]['websocket']
-                    for reply in replys:
-                        if (client_addr in self.sv_clients) and client_addr not in remove:
-                            self.logger.dbgmed(f'   - reply {reply}  -->  Replys for client {client_addr}: {replys}')
-                            try:
-                                await websocket.send(json.dumps(reply, default=self.json_serial))
-                                self.logger.debug(f'>SerUp {reply}: {self.build_log_info(client_addr)}')
-                            # except (asyncio.IncompleteReadError, asyncio.connection_closed) as e:
-                            except Exception as e:
-                                self.logger.info(f"update_all_series: Exception in 'await websocket.send(reply)': {e}")
-                                remove.append(client_addr)
-                        else:
-                            self.logger.info(
-                                f'update_all_series: Client {self.build_log_info(client_addr)} is not active any more #1'
-                            )
-                            pass
-                else:
-                    self.logger.info(
-                        f'update_all_series: Client {self.build_log_info(client_addr)} is not active any more #2'
+                try:
+                    if not await self._send_series_updates(client_addr):
+                        remove.append(client_addr)
+                except Exception as e:
+                    self.logger.error(
+                        f'update_all_series: Series updates for {self.build_log_info(client_addr)} stopped: {e}'
                     )
-                    remove.append(client_addr)
+                    self.sv_update_series.pop(client_addr, None)
 
             # Remove series for clients that are not connected any more
             for client_addr in remove:
@@ -675,6 +681,30 @@ class Protocol:
                 # if SmartHomeNG leaves running mode
                 keep_running = False
                 self.logger.info('update_all_series: Terminating loop, because SmartHomeNG left running mode')
+
+    async def _send_series_updates(self, client_addr) -> bool:
+        """
+        Send the due series updates to one client
+
+        :param client_addr: address of the client (visu)
+        :return: False if the client cannot be reached anymore
+        """
+        if self._websocket_of(client_addr) is None:
+            self.logger.info(f'update_all_series: Client {self.build_log_info(client_addr)} is not active any more')
+            return False
+        self.logger.dbgmed(f'update_all_series: Updating client {self.build_log_info(client_addr)}')
+        replys = await self.loop.run_in_executor(None, self.update_series, client_addr)
+        for reply in replys:
+            websocket = self._websocket_of(client_addr)
+            if websocket is None:
+                return False
+            try:
+                await websocket.send(json.dumps(reply, default=self.json_serial))
+                self.logger.debug(f'>SerUp {reply}: {self.build_log_info(client_addr)}')
+            except Exception as e:
+                self.logger.info(f"update_all_series: Exception in 'await websocket.send(reply)': {e}")
+                return False
+        return True
 
     async def sleep(self, seconds):
         """
@@ -871,7 +901,10 @@ class Protocol:
                     # send command to visu (e.g. url command)
                     command = queue_entry[1]
                     client_addr = queue_entry[2]
-                    websocket = self.sv_clients[client_addr]['websocket']
+                    websocket = self._websocket_of(client_addr)
+                    if websocket is None:
+                        self.logger.debug(f"Command '{command}' not sent, client {client_addr} is not connected")
+                        continue
                     try:
                         await websocket.send(command)
                         self.logger.info(f"Sending command: '{command}'   -   to {client_addr}")
@@ -889,8 +922,10 @@ class Protocol:
         items_list = list(self.sv_monitor_items.keys())
         for client_addr in items_list:
             items = []
-            websocket = self.sv_clients[client_addr]['websocket']
-            for candidate in self.sv_monitor_items[client_addr]:
+            websocket = self._websocket_of(client_addr)
+            if websocket is None:
+                continue
+            for candidate in self.sv_monitor_items.get(client_addr, []):
                 try:
                     # self.logger.debug("Send update to Client {0} for candidate {1} and item_name {2}?".format(client_addr, candidate, item_name))
                     path_parts = candidate.split('.property.')
@@ -953,7 +988,7 @@ class Protocol:
             if (client_addr in self.sv_clients) and client_addr not in remove:
                 websocket = self.sv_clients[client_addr]['websocket']
 
-                if log_entry['name'] in self.sv_monitor_logs[client_addr]:
+                if log_entry['name'] in self.sv_monitor_logs.get(client_addr, []):
                     log_entry['cmd'] = 'log'
                     msg = json.dumps(log_entry, default=self.json_serial)
                     try:
@@ -1111,7 +1146,7 @@ class Protocol:
         """
         Tell the websocket client (visu) to load a specific url
         """
-        for client_addr in self.sv_clients:
+        for client_addr in list(self.sv_clients):
             ip, _, port = client_addr.partition(':')
 
             if (clientip == '') or (clientip == ip):
@@ -1127,26 +1162,26 @@ class Protocol:
         """
         client_list = []
 
-        for client_addr in self.sv_clients:
+        for client_addr, client in list(self.sv_clients.items()):
             ip, _, port = client_addr.partition(':')
 
             infos = {}
             infos['ip'] = ip
             infos['port'] = port
-            websocket = self.sv_clients[client_addr]['websocket']
+            websocket = client['websocket']
             infos['protocol'] = 'wss' if self.is_secure(websocket) else 'ws'
-            infos['proto'] = self.sv_clients[client_addr].get('proto', '')
-            infos['sw'] = self.sv_clients[client_addr].get('sw', '')
-            infos['swversion'] = self.sv_clients[client_addr].get('ver', '')
-            infos['hostname'] = self.sv_clients[client_addr].get('hostname', '')
-            infos['browser'] = self.sv_clients[client_addr].get('browser', '')
-            infos['browserversion'] = self.sv_clients[client_addr].get('bver', '')
+            infos['proto'] = client.get('proto', '')
+            infos['sw'] = client.get('sw', '')
+            infos['swversion'] = client.get('ver', '')
+            infos['hostname'] = client.get('hostname', '')
+            infos['browser'] = client.get('browser', '')
+            infos['browserversion'] = client.get('bver', '')
 
-            infos['os_name'] = self.sv_clients[client_addr].get('os_name', '')
-            infos['os_vers'] = self.sv_clients[client_addr].get('os_vers', '')
-            infos['os_vname'] = self.sv_clients[client_addr].get('os_vname', '')
-            infos['pl_type'] = self.sv_clients[client_addr].get('pl_type', '')
-            infos['pl_vendor'] = self.sv_clients[client_addr].get('pl_vendor', '')
+            infos['os_name'] = client.get('os_name', '')
+            infos['os_vers'] = client.get('os_vers', '')
+            infos['os_vname'] = client.get('os_vname', '')
+            infos['pl_type'] = client.get('pl_type', '')
+            infos['pl_vendor'] = client.get('pl_vendor', '')
             client_list.append(infos)
 
         return client_list

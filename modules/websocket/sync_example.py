@@ -79,32 +79,24 @@ class Protocol:
         sync_USERS = self.get_users()
         return json.dumps({'type': 'users', 'count': len(sync_USERS)})
 
+    async def send_to_users(self, users, message):
+        """
+        Send a message to several users; a failing user does not affect the others
+
+        :param users: connections to send to
+        :param message: message to send
+        """
+        results = await asyncio.gather(*(user.send(message) for user in users), return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception) and not str(result).startswith('received 1000'):
+                self.logger.info(f'send_to_users: {result}')
+
     async def notify_state(self):
-        sync_USERS = self.get_users()
-        if sync_USERS:  # asyncio.wait doesn't accept an empty list
-            message = self.state_event()
-            await asyncio.wait([user.send(message) for user in sync_USERS])
+        await self.send_to_users(self.get_users(), self.state_event())
 
     async def notify_users(self):
         try:
-            sync_USERS = self.get_users()
-
-            if sync_USERS:  # asyncio.wait doesn't accept an empty list
-                message = self.users_event()
-                done, pending = await asyncio.wait([user.send(message) for user in sync_USERS])
-
-                for task in done:
-                    name = task.get_name()
-                    exception = task.exception()
-                    if isinstance(exception, Exception):
-                        if not str(exception).startswith('received 1000'):
-                            self.logger.info(f'notify_users: Finished task {name} threw {exception}')
-
-                for task in pending:
-                    name = task.get_name()
-                    exception = task.exception()
-                    if isinstance(exception, Exception):
-                        self.logger.info(f'notify_users: Pending task {name} threw {exception}')
+            await self.send_to_users(self.get_users(), self.users_event())
         except Exception as e:
             self.logger.exception(f'Exception: {e}')
 
