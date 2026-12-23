@@ -54,6 +54,8 @@ from lib.vardir import get_var_dir
 
 logger = logging.getLogger(__name__)
 
+BACKUP_FILE_MODE = 0o640
+
 
 def get_backupdate():
     year = str(datetime.today().year)
@@ -99,7 +101,8 @@ def make_backup_directories(base_dir):
 
 def create_backup(conf_base_dir, base_dir, filename_with_timestamp=False, before_restore=False, config_etc=False):
     """
-    Create a zip file containing the configuration of SmartHomeNG. The zip file is stored in var/backup
+    Create a zip file containing the configuration of SmartHomeNG. The zip file is stored in var/backup,
+    readable for the owner's group and not accessible for other users (it contains keys and password hashes)
 
     This function can be called without an existing sh object (backup via commandline option), so it may nor
     use any references via 'sh.'
@@ -138,6 +141,10 @@ def create_backup(conf_base_dir, base_dir, filename_with_timestamp=False, before
 
     # create new zip file
     backupzip = zipfile.ZipFile(backup_dir + os.path.sep + backup_filename, mode='w', compression=zipfile.ZIP_DEFLATED)
+    try:
+        os.chmod(os.path.join(backup_dir, backup_filename), BACKUP_FILE_MODE)
+    except OSError as e:
+        logger.warning(f'Cannot restrict access to backup file {backup_filename}: {e}')
 
     # backup files from /etc
     backup_etc_directory(etc_dir, backupzip)

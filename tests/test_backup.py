@@ -1,4 +1,5 @@
 import os
+import stat
 import tempfile
 import unittest
 import zipfile
@@ -97,6 +98,17 @@ class TestBackupConfigDirs(unittest.TestCase):
         with open(os.path.join(self.base, 'etc', 'items', 'a.yaml')) as f:
             self.assertEqual('saved', f.read())
         self.assertFalse(os.path.exists(os.path.join(self.base, 'items')))
+
+    @unittest.skipIf(os.name == 'nt', 'no POSIX permissions on Windows')
+    def test_backup_is_not_accessible_for_others(self):
+        self._write('etc', 'smarthome.yaml', text='default_language: de\n')
+        previous = self._write('var', 'backup', 'shng_config_backup.zip')
+        os.chmod(previous, 0o666)
+
+        filename = lib.backup.create_backup(self.base, self.base)
+
+        self.assertEqual(previous, filename)
+        self.assertEqual(0o640, stat.S_IMODE(os.stat(filename).st_mode))
 
 
 class TestConfigDirs(unittest.TestCase):

@@ -32,10 +32,13 @@ import portalocker
 
 logger = logging.getLogger(__name__)
 
+DAEMON_UMASK = 0o002  # files of the daemon are writable for owner and group, not for others
+
 
 def daemonize(pidfile, stdin='/dev/null', stdout='/dev/null', stderr=None):
     """
     This method daemonizes the sh.py process and redirects standard file descriptors.
+    Files created by the daemon are not writable for other users (see DAEMON_UMASK).
 
     :param pidfile: Path to pidfile
     :param stdin: Path to new stdin, default value is "/dev/null"
@@ -66,7 +69,7 @@ def daemonize(pidfile, stdin='/dev/null', stdout='/dev/null', stderr=None):
 
     # decouple from parent environment
     os.setsid()
-    os.umask(0)
+    os.umask(DAEMON_UMASK)
 
     # do second fork
     try:
