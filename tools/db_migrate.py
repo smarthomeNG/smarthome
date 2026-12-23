@@ -19,12 +19,16 @@ or entered/selected manually.
 import argparse
 import getpass
 import json
+import logging
 import os
+import re
 import shutil
 import sys
 import time as time_module
 import types
-from typing import TextIO
+from contextlib import contextmanager
+from typing import TextIO, TypeAlias
+from collections.abc import Iterator
 
 sh_basedir: str = os.sep.join(os.path.realpath(__file__).split(os.sep)[:-2])
 sys.path.insert(0, sh_basedir)
@@ -40,6 +44,18 @@ from plugins.database.utils import apply_table_names
 
 # A driver connect spec - plugin.yaml's 'key:value' list form, or a dict from CLI/interactive input.
 ConnectParams = dict[str, str | int] | list[str]
+
+# A connect spec as written in plugin.yaml: any of ConnectParams' forms, a 'key:value | ...' string or a list of mappings.
+RawConnect: TypeAlias = str | int | float | bool | None | dict[str, 'RawConnect'] | list['RawConnect']
+
+# Stands in for a password wherever a connect spec or a message is printed.
+MASK: str = '***'
+
+# 'password=x' / 'passwd:x' within a DSN or message, and the password of a URL; group 1 is kept.
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"""(?i)((?:passwd|password|pwd)\s*[=:]\s*)('(?:\\.|[^'])*'|"[^"]*"|[^\s|,&;'"{}]+)"""),
+    re.compile(r'(://[^/\s:@]*:)([^\s/]+)(?=@)'),
+)
 
 # Matches max_delete_logentries' "safe batch size" precedent - see plugins/database/plugin.yaml.
 DEFAULT_BATCH_SIZE: int = 20000
@@ -104,9 +120,85 @@ def discover_database_instances(etc_dir: str) -> dict[str, dict]:
     }
 
 
+def _mask_text(text: str, secrets: set[str]) -> str:
+    """Mask the passwords embedded in a DSN, URL or message, adding each one found to *secrets*."""
+
+    def mask(match: re.Match[str]) -> str:
+        secrets.add(match.group(2).strip('\'"'))
+        return match.group(1) + MASK
+
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(mask, text)
+    return text
+
+
+def _mask_entry(key: str, value: RawConnect, secrets: set[str]) -> RawConnect:
+    """Mask *value* as a whole if *key* names a password, else whatever it embeds."""
+    if value and ('passw' in key.lower() or key.strip().lower() == 'pwd'):
+        secrets.add(str(value).strip())
+        return MASK
+    return _mask_text(value, secrets) if isinstance(value, str) else mask_connect(value, secrets)
+
+
+def mask_connect(connect: RawConnect | ConnectParams, secrets: set[str] | None = None) -> RawConnect:
+    """Return *connect*, in any of the forms plugin.yaml allows, with every password replaced by MASK.
+
+    :param connect: the connect spec or a part of it
+    :param secrets: if given, collects the passwords that were masked
+    :returns: a masked copy, mappings as plain dicts
+    """
+    found: set[str] = set() if secrets is None else secrets
+    if isinstance(connect, dict):
+        return {key: _mask_entry(str(key), value, found) for key, value in connect.items()}
+    if isinstance(connect, list):
+        return [mask_connect(entry, found) for entry in connect]
+    if not isinstance(connect, str):
+        return connect
+    if '|' in connect:
+        return '|'.join(str(mask_connect(part, found)) for part in connect.split('|'))
+    key, separator, value = connect.partition(':')
+    if separator and key.strip().isidentifier() and not value.startswith('//'):
+        masked = _mask_entry(key, value, found)
+        return f'{key}:{masked}'
+    return _mask_text(connect, found)
+
+
+def scrub(message: str, connect: RawConnect | ConnectParams) -> str:
+    """Return *message* without the passwords of *connect* and without any it embeds itself."""
+    secrets: set[str] = set()
+    mask_connect(connect, secrets)
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        message = message.replace(secret, MASK)
+    return _mask_text(message, set())
+
+
+@contextmanager
+def _scrubbed_db_log(connect: RawConnect | ConnectParams) -> Iterator[None]:
+    """Scrub the passwords of *connect* from what lib.db logs meanwhile."""
+
+    def scrub_record(record: logging.LogRecord) -> bool:
+        record.msg, record.args = scrub(record.getMessage(), connect), None
+        return True
+
+    logger = logging.getLogger(lib.db.__name__)
+    logger.addFilter(scrub_record)
+    try:
+        yield
+    finally:
+        logger.removeFilter(scrub_record)
+
+
+def _connect_json(text: str) -> ConnectParams:
+    """argparse type of --*-connect; the error does not repeat the value, which holds the password."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise argparse.ArgumentTypeError(f'invalid JSON: {e.msg} at position {e.pos}') from None
+
+
 def format_instance_summary(config: dict) -> str:
     driver: str = config.get('driver', '?')
-    connect: ConnectParams | str = config.get('connect', '?')
+    connect: RawConnect = mask_connect(config.get('connect', '?'))
     prefix: str = config.get('prefix', '')
     return f'driver={driver} connect={connect} prefix={prefix!r}'
 
@@ -705,7 +797,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         p.add_argument(f'--{role}-instance', metavar='NAME', help=f'{label}: plugin.yaml instance name')
         p.add_argument(f'--{role}-driver', help=f'{label}: driver (sqlite3/pymysql/psycopg2), manual config')
         p.add_argument(
-            f'--{role}-connect', type=json.loads, metavar='JSON', help=f'{label}: connect params as a JSON object'
+            f'--{role}-connect', type=_connect_json, metavar='JSON', help=f'{label}: connect params as a JSON object'
         )
         p.add_argument(f'--{role}-password', help=f'{label}: password (prompted via getpass if omitted and needed)')
         p.add_argument(f'--{role}-prefix', default='', help=f'{label}: table prefix')
@@ -722,10 +814,15 @@ def build_database(driver: str, connect: ConnectParams, role: str, prefix: str =
     prefix, finds no rows in ITS version table, treats the DB as fresh, and
     reruns 'CREATE TABLE' against tables this tool already created."""
     name: str = ('' if prefix == '' else prefix.capitalize()) + 'Database'
-    db = lib.db.Database(name, driver, connect, 'named')
-    if not db.api_initialized:
-        raise MigrationError(f'{role}: could not initialize DB-API driver {driver!r} - module installed?')
-    db.connect()
+    with _scrubbed_db_log(connect):
+        db = lib.db.Database(name, driver, connect, 'named')
+        if not db.api_initialized:
+            raise MigrationError(f'{role}: could not initialize DB-API driver {driver!r} - module installed?')
+        try:
+            db.connect()
+        except Exception as e:
+            # 'from None': the driver's own exception may repeat the password
+            raise MigrationError(f'{role}: could not connect: {scrub(str(e), connect)}') from None
     if not db.connected():
         raise MigrationError(f'{role}: could not connect')
     return db

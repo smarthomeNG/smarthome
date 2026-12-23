@@ -12,6 +12,8 @@ import os
 import sys
 import tempfile
 import textwrap
+import traceback
+import types
 import unittest
 from unittest import mock
 
@@ -169,6 +171,60 @@ class TestBuildDatabaseNaming(unittest.TestCase):
             self.assertIsNotNone(version)
             self.assertGreaterEqual(float(version), 1)
             plugin_style.close()
+
+
+class TestPasswordsAreNotPrinted(unittest.TestCase):
+    """No output of the tool, including error messages, shows a configured password."""
+
+    SECRET = 'S3cr3t pw'
+
+    def selection_output(self, connect):
+        args = db_migrate.build_arg_parser().parse_args(['--interactive'])
+        instances = {'database': {'driver': 'pymysql', 'connect': connect}}
+        out = io.StringIO()
+        with mock.patch('builtins.input', return_value='0'), mock.patch('sys.stdout', out):
+            _driver, chosen, _prefix = db_migrate.resolve_role('source', 'source_prefix', instances, args)
+        self.assertEqual(connect, chosen)
+        return out.getvalue()
+
+    def test_selection_list_masks_every_connect_form(self):
+        forms = {
+            'dict': {'host': 'narya', 'passwd': self.SECRET},
+            'list of entries': ['host:narya', f'password:{self.SECRET}'],
+            'list of mappings': [{'host': 'narya'}, {'passwd': self.SECRET}],
+            'string': f'host:narya | passwd:{self.SECRET} | db:shng',
+            'dsn': {'dsn': f"host=narya password='{self.SECRET}'"},
+            'url': ['host:narya', 'dsn:postgresql://shng:S3cr3t@narya/shng'],
+        }
+        for form, connect in forms.items():
+            with self.subTest(form):
+                output = self.selection_output(connect)
+                self.assertNotIn('S3cr3t', output)
+                self.assertIn('narya', output)
+                self.assertIn('***', output)
+
+    def test_connect_error_of_the_driver_is_masked(self):
+        def connect(**params):
+            raise RuntimeError(f'access denied using {params}')
+
+        driver = types.ModuleType('leaky_driver')
+        driver.__dict__.update(paramstyle='pyformat', Error=RuntimeError, connect=connect)
+        with mock.patch.dict(sys.modules, {'leaky_driver': driver}), self.assertLogs('lib.db', 'ERROR') as logs:
+            with self.assertRaises(db_migrate.MigrationError) as raised:
+                db_migrate.build_database('leaky_driver', {'host': 'narya', 'passwd': self.SECRET}, 'source')
+
+        report = ''.join(traceback.format_exception(raised.exception))
+        for text in (report, '\n'.join(logs.output)):
+            self.assertNotIn(self.SECRET, text)
+            self.assertIn('access denied', text)
+
+    def test_invalid_connect_json_is_not_echoed(self):
+        err = io.StringIO()
+        with mock.patch('sys.stderr', err), self.assertRaises(SystemExit):
+            db_migrate.build_arg_parser().parse_args(['--source-connect', f'{{"passwd": "{self.SECRET}",}}'])
+
+        self.assertIn('--source-connect', err.getvalue())
+        self.assertNotIn(self.SECRET, err.getvalue())
 
 
 class TestDotProgress(unittest.TestCase):
