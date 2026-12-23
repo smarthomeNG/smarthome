@@ -360,8 +360,8 @@ item.db_mark_valid()     # explicitly closes an open gap
 item.db_is_invalid()     # read-only: is a gap currently open?
 ```
 
-`db_is_invalid()` lets a periodic caller avoid calling `db_mark_invalid()` on an item that is already
-marked, which would fragment one real gap into several.
+While a gap is open, further `db_mark_invalid()` calls have no effect, so a periodic caller cannot
+fragment one real gap into several. `db_is_invalid()` lets a caller check the state beforehand.
 
 If a new value arrives via `update_item()` while a gap is still open, the gap is closed **implicitly** —
 no explicit `db_mark_valid()` call is required. The typical driver usage is just:
@@ -372,10 +372,24 @@ item(new_value, 'driver')        # device comes back — gap closes automaticall
 ```
 
 Gap duration is calculated from the gap's own open timestamp, not the item's last regular
-`prev_change()` — those can differ if the gap opened well after the last real value change. There is
-no separate tracking dict for open gaps; state is read directly off `BufferManager`'s last entry for
-the item (`duration is None and quality == QUALITY_NO_DATA`), so a redundant `db_mark_valid()` call
-after the gap has already closed is a harmless no-op.
+`prev_change()` — those can differ if the gap opened well after the last real value change.
+
+`BufferManager` holds the state. An item's open entry is its last buffered entry, or, once a dump has
+emptied the buffer, the last flushed entry if that was still open. `open_gap()` returns it if it is a
+gap, so a gap stays known across dumps until it is closed. Closing an entry that was already flushed
+buffers a closed copy, which updates the log row with the same start time on the next dump; opening a
+gap ends the preceding value's row the same way. A redundant `db_mark_valid()` call after the gap has
+already closed is a harmless no-op.
+
+An update with an unchanged value does not reach `update_item()` unless `enforce_updates` is set. Each
+dump therefore compares `last_update()` with the start of an open gap and, if the item was updated since,
+ends the gap at that update and logs the current value again from there. The resumed row starts later than
+`last_change()`; the item row's `time` follows it, so `database: init` restores the resumption time as
+`last_change()`. Writes with an `Init:` caller do not end a gap.
+
+An open gap survives shutdown and item removal: the finalizing dump leaves the row open and does not
+rewrite the item's value. `CrashRecovery` hands an open gap row back to `BufferManager` at startup, and
+`parse_item()` does so for an item created while the plugin is running.
 
 ![Quality feature](img/quality_feature.svg)
 
