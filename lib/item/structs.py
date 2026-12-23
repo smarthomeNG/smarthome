@@ -199,6 +199,8 @@ class Structs:
         # Now that all structs have been loaded,
         # resolve struct references in structs and fill in the content of the struct
 
+        self._qualify_relative_references()
+
         do_resolve = True
         run = 0
         while do_resolve:
@@ -210,15 +212,14 @@ class Structs:
 
             start = time.perf_counter()
             self._drop_circular_references()
-            for struct_name in self._struct_definitions:
-                if struct_name not in self._finalized_structs:
-                    # self.logger.dbghigh(f"- processing struct '{struct_name}'")
+            for struct_name in self._in_order_of_inclusion():
+                # self.logger.dbghigh(f"- processing struct '{struct_name}'")
 
-                    if self.traverse_struct(struct_name):
-                        do_resolve = True
-                    else:
-                        self._finalized_structs.append(struct_name)
-                        self.logger.dbghigh(f"load_struct_definitions: Finalized struct '{struct_name}'")
+                if self.traverse_struct(struct_name):
+                    do_resolve = True
+                else:
+                    self._finalized_structs.append(struct_name)
+                    self.logger.dbghigh(f"load_struct_definitions: Finalized struct '{struct_name}'")
 
             end = time.perf_counter()
             duration = end - start
@@ -331,9 +332,34 @@ class Structs:
         prefixes = struct_name.split('.')
         return '.'.join(prefixes[:2]) if prefixes[0] == 'my' else prefixes[0]
 
+    def _qualify_relative_references(self) -> None:
+        """
+        Give the references starting with '.' their full name in all struct definitions
+
+        They are relative to the struct they are written in, which is not known any more after merging.
+        """
+
+        def _qualify(node: dict, key_prefix: str) -> None:
+            for key, value in node.items():
+                if isinstance(value, dict):
+                    _qualify(value, key_prefix)
+                elif key == 'struct':
+                    if isinstance(value, list):
+                        node[key] = [_full_name(name, key_prefix) for name in value]
+                    else:
+                        node[key] = _full_name(value, key_prefix)
+
+        def _full_name(name: object, key_prefix: str) -> object:
+            return key_prefix + name if isinstance(name, str) and name.startswith('.') else name
+
+        for struct_name, struct in self._struct_definitions.items():
+            _qualify(struct, self._key_prefix(struct_name))
+
     def _struct_references(self, struct_name: str, node: dict, path: tuple[str, ...] = ()) -> Iterator[StructReference]:
         """
-        Yield the resolvable struct references in *node* and its child items
+        Yield the references to known structs in *node* and its child items
+
+        The referenced item inside the target struct may be missing, see _is_resolvable().
 
         :param struct_name: name of the struct definition *node* belongs to
         :param node: the struct definition or a part of it
@@ -346,13 +372,49 @@ class Structs:
                 for name in value if isinstance(value, list) else [value]:
                     if not isinstance(name, str):
                         continue
-                    full_name = self._key_prefix(struct_name) + name if name.startswith('.') else name
-                    if full_name in self._struct_definitions:
-                        yield StructReference(struct_name, path, name, full_name, ())
+                    if name in self._struct_definitions:
+                        yield StructReference(struct_name, path, name, name, ())
                         continue
-                    part, target_name, target_path = self._resolve_partial_struct_def(full_name)
-                    if part is not None and target_name and target_path:
+                    _, target_name, target_path = self._resolve_partial_struct_def(name)
+                    if target_name and target_path:
                         yield StructReference(struct_name, path, name, target_name, tuple(target_path.split('.')))
+
+    def _is_resolvable(self, reference: StructReference) -> bool:
+        """True if the item *reference* names exists in the target struct as it is defined now."""
+        node = self._struct_definitions[reference.target_name]
+        for key in reference.target_path:
+            node = node.get(key) if isinstance(node, dict) else None
+        return isinstance(node, dict)
+
+    def _in_order_of_inclusion(self) -> list[str]:
+        """
+        Return the names of the structs that are not finalized, each one after the structs it depends on
+
+        Merging an item drops the references the item itself holds, so the struct defining it has to be expanded
+        before. The same applies if the item does not exist yet, because a nested struct may provide it. Of
+        structs that depend on each other in a circle, the one reached first comes last.
+        """
+        references = {
+            name: list(self._struct_references(name, struct))
+            for name, struct in self._struct_definitions.items()
+            if name not in self._finalized_structs
+        }
+        holders = {(reference.struct_name, reference.path) for refs in references.values() for reference in refs}
+        ordered: list[str] = []
+        seen = set(self._finalized_structs)
+
+        def _visit(struct_name: str) -> None:
+            if struct_name in seen:
+                return
+            seen.add(struct_name)
+            for reference in references[struct_name]:
+                if (reference.target_name, reference.target_path) in holders or not self._is_resolvable(reference):
+                    _visit(reference.target_name)
+            ordered.append(struct_name)
+
+        for struct_name in self._struct_definitions:
+            _visit(struct_name)
+        return ordered
 
     @staticmethod
     def _find_circular_reference(references: list[StructReference]) -> StructReference | None:
@@ -396,6 +458,7 @@ class Structs:
                 for struct_name, struct in self._struct_definitions.items()
                 if struct_name not in self._finalized_structs
                 for reference in self._struct_references(struct_name, struct)
+                if self._is_resolvable(reference)
             ]
             circular = self._find_circular_reference(references)
             if circular is None:

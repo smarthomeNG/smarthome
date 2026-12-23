@@ -24,6 +24,8 @@ traverse_struct / process_struct_node
 """
 
 import collections
+import copy
+import itertools
 import logging
 import os
 import sys
@@ -383,8 +385,8 @@ class TestTraverseStruct(_StructsTestBase):
 # ===========================================================================
 
 
-class TestStructContainingItself(unittest.TestCase):
-    """The reference closing the circle is dropped and logged, everything else is expanded."""
+class _LoadedStructsBase(unittest.TestCase):
+    """Expands struct definitions written to a struct file."""
 
     def setUp(self):
         _reset_structs_class()
@@ -403,6 +405,10 @@ class TestStructContainingItself(unittest.TestCase):
             name.removeprefix('my.t.'): _without_internal_keys(definition)
             for name, definition in structs.return_struct_definitions().items()
         }
+
+
+class TestStructContainingItself(_LoadedStructsBase):
+    """The reference closing the circle is dropped and logged, everything else is expanded."""
 
     def load_circular(self, text):
         with self.assertLogs('lib.item.structs', logging.ERROR) as logs:
@@ -523,6 +529,118 @@ class TestStructContainingItself(unittest.TestCase):
                 """)
         self.assertEqual(set(result['a']), {'x', 'y'})
         self.assertEqual(set(result['b']), {'x', 'y'})
+
+
+class TestNestedStructs(_LoadedStructsBase):
+    """A struct gets the content of the structs its structs refer to, wherever they are defined."""
+
+    def load_in_any_order(self, *definitions):
+        """Load the definitions in every order, check that the results are equal and return the result."""
+        results = []
+        for order in itertools.permutations(definitions):
+            _reset_structs_class()
+            with self.assertNoLogs('lib.item.structs', logging.ERROR):
+                results.append(self.load('\n'.join(textwrap.dedent(text) for text in order)))
+        for result in results[1:]:
+            self.assertEqual(results[0], result)
+        return results[0]
+
+    def test_chain_on_top_level(self):
+        result = self.load_in_any_order(
+            """
+            a:
+                struct: my.t.b
+                from_a: 1
+            """,
+            """
+            b:
+                struct: my.t.c
+                from_b: 1
+                name: b
+            """,
+            """
+            c:
+                from_c: 1
+                name: c
+            """,
+        )
+        self.assertEqual({'from_a', 'from_b', 'from_c', 'name'}, set(result['a']))
+
+    def test_chain_in_child_items_and_lists(self):
+        result = self.load_in_any_order(
+            """
+            a:
+                child:
+                    struct:
+                      - .b
+                      - .d
+            """,
+            """
+            b:
+                struct: .c
+                from_b: 1
+            """,
+            """
+            c:
+                from_c: 1
+            """,
+            """
+            d:
+                struct: .c
+                from_d: 1
+            """,
+        )
+        self.assertEqual({'from_b', 'from_c', 'from_d'}, set(result['a']['child']))
+
+    def test_part_provided_by_a_nested_struct(self):
+        result = self.load_in_any_order(
+            """
+            a:
+                struct: my.t.b.part
+            """,
+            """
+            b:
+                struct: my.t.c
+            """,
+            """
+            c:
+                part:
+                    from_c: 1
+            """,
+        )
+        self.assertEqual({'from_c': 1}, result['a'])
+
+
+class TestRelativeReferenceAcrossFiles(unittest.TestCase):
+    """A reference starting with '.' names a struct of the file it is written in, wherever it gets merged."""
+
+    def setUp(self):
+        _reset_structs_class()
+        self.addCleanup(_reset_structs_class)
+
+    def expand(self, *definitions):
+        """Expand (name, definition) pairs, added in the given order, and return struct my.one.a."""
+        with tempfile.TemporaryDirectory() as empty:
+            structs = Structs(types.SimpleNamespace(get_config_dir=lambda config: empty))
+            for name, definition in definitions:
+                structs.add_struct_definition('', name, copy.deepcopy(definition))
+            with self.assertNoLogs('lib.item.structs', logging.ERROR):
+                structs.load_struct_definitions()
+        return _without_internal_keys(structs.return_struct_definitions()['my.one.a'])
+
+    def test_reference_in_child_item_of_an_included_struct(self):
+        for reference in ('.c', ['.c', '.d']):
+            definitions = (
+                ('my.one.a', _od(('struct', 'my.two.b'))),
+                ('my.two.b', _od(('child', _od(('struct', reference))))),
+                ('my.two.c', _od(('from_c', '1'))),
+                ('my.two.d', _od(('from_d', '1'))),
+            )
+            expected = {'from_c': '1'} if reference == '.c' else {'from_c': '1', 'from_d': '1'}
+            for order in itertools.permutations(definitions):
+                with self.subTest(reference=reference, order=[name for name, _ in order]):
+                    _reset_structs_class()
+                    self.assertEqual({'child': expected}, self.expand(*order))
 
 
 def _without_internal_keys(definition):
