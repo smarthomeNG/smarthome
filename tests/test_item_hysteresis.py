@@ -376,5 +376,72 @@ class TestHysteresisTimerEnds(_Base):
         self.assertIn('active_timer_ends', self._data())
 
 
+class TestHysteresisInvalidExpression(_Base):
+    """A threshold or timer expression without a numeric result leaves the output item as it is."""
+
+    def _output(self, upper, lower):
+        _item(self.sh, 'sensor_x', value=20)
+        return _item(
+            self.sh,
+            'out_x',
+            'bool',
+            hysteresis_input='sensor_x',
+            hysteresis_upper_threshold=upper,
+            hysteresis_lower_threshold=lower,
+        )
+
+    def test_invalid_upper_threshold_does_not_switch_on(self):
+        output = self._output('sh.missing()', '18')
+        with self.assertLogs('lib.item', logging.ERROR):
+            run_hysteresis(output, value=25)
+        self.assertIs(output(), False)
+
+    def test_invalid_lower_threshold_does_not_switch(self):
+        output = self._output('22', 'sh.missing()')
+        output(True)
+        for value in (-5, 25):
+            run_hysteresis(output, value=value)
+            self.assertIs(output(), True)
+        output(False)
+        run_hysteresis(output, value=25)
+        self.assertIs(output(), False)
+
+    def test_non_numeric_threshold_does_not_switch_on(self):
+        output = self._output("'abc'", '18')
+        run_hysteresis(output, value=25)
+        self.assertIs(output(), False)
+
+    def test_invalid_timer_starts_no_timer(self):
+        output = self._output('22 ; sh.missing()', '18 ; sh.missing()')
+        for state, value in ((False, 25), (True, 15)):
+            output(state)
+            run_hysteresis(output, value=value)
+            with patch('time.sleep'):
+                data = output.hysteresis_data()
+            self.assertIs(output(), state)
+            self.assertFalse(data['upper_timer_active'] or data['lower_timer_active'])
+
+    def test_state_and_data_report_invalid_threshold(self):
+        output = self._output('sh.missing()', '18')
+        with patch('time.sleep'):
+            self.assertEqual(output.hysteresis_state(), 'Stay (Off)')
+            self.assertIsNone(output.hysteresis_data()['upper_threshold'])
+
+    def test_valid_thresholds_switch_again(self):
+        output = self._output('sh.limit()', '18')
+        run_hysteresis(output, value=25)
+        self.assertIs(output(), False)
+        limit = _item(self.sh, 'limit', value=22)
+        setattr(self.sh, 'limit', limit)
+        run_hysteresis(output, value=25)
+        self.assertIs(output(), True)
+
+    def test_unset_lower_threshold_keeps_upper_working(self):
+        _item(self.sh, 'sensor_x', value=20)
+        output = _item(self.sh, 'out_x', 'bool', hysteresis_input='sensor_x', hysteresis_upper_threshold='22')
+        run_hysteresis(output, value=25)
+        self.assertIs(output(), True)
+
+
 if __name__ == '__main__':
     unittest.main()

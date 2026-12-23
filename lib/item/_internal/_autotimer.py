@@ -188,24 +188,27 @@ def item_timer(item, time, value, auto=False, caller=None, source=None, compat=A
     Start a timer for *item*.
 
     :param item:   the Item instance
-    :param time:   duration until the value is set
+    :param time:   duration until the value is set; an invalid one is logged and starts no timer
     :param value:  value to set the item to
     :param auto:   if True, store as autotimer; otherwise one-shot timer
     :param caller: caller string
     :param source: source string
     :param compat: compatibility flag (unused, kept for backward compat)
     """
-    time = item._cast_duration(time)
+    seconds = item._cast_duration(time, test=True)
+    if type(seconds) is not int:
+        logger.error(f"Item {item._path}: timer not started, invalid duration '{time}'")
+        return
     value = item._castvalue_to_itemtype(value, compat)
     if caller is None:
         if auto:
             caller = 'Autotimer'
-            item._autotimer_time = time
+            item._autotimer_time = seconds
             item._autotimer_value = value
         else:
             caller = 'Timer'
 
-    next_time = item.shtime.now() + datetime.timedelta(seconds=time)
+    next_time = item.shtime.now() + datetime.timedelta(seconds=seconds)
     sched_value = {'value': value, 'caller': caller}
     if source is not None:
         sched_value['source'] = source

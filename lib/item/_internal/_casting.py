@@ -194,9 +194,10 @@ def run_attribute_eval(item, eval_expression, result_type='num', result_error=''
     On ``NameError`` the undefined name is replaced by a quoted string and
     evaluation is retried (existing behaviour).  If that quoting-retry also
     fails, :func:`_eval_with_legacy_fallback` is tried (see
-    ``_eval_compat.py``).  Any remaining exception or a non-numeric result
-    when ``result_type='num'`` is expected both log an error and return
-    *result_error* / ``0`` respectively.
+    ``_eval_compat.py``).  Any remaining exception is logged as error and
+    yields *result_error*.  With ``result_type='num'`` every result that is
+    not a number is logged as error and yields ``0``, or ``None`` if
+    *result_error* is ``None``.
 
     :param item:            ``Item`` instance.
     :param eval_expression: Expression string to evaluate.
@@ -248,11 +249,12 @@ def run_attribute_eval(item, eval_expression, result_type='num', result_error=''
 
     if result_type == 'num':
         if not isinstance(result, (int, float)):
+            fallback = None if result_error is None else 0
             logger.error(
                 f"Item '{item._path}': run_attribute_eval({eval_expression}): "
                 f"Attribute expression '{eval_expression}' evaluated to a "
-                f"non-numeric value '{result}', using 0 instead"
+                f"non-numeric value '{result}', using {fallback} instead"
             )
-            result = 0
+            result = fallback
 
     return result

@@ -1316,7 +1316,7 @@ class Item:
         """Evaluate attribute expression — delegates to _casting.run_attribute_eval()."""
         return _run_attribute_eval_fn(self, eval_expression, result_type=result_type, result_error=result_error)
 
-    def __run_hysteresis(self, value=None, caller='Hysteresis', source=None, dest=None):
+    def __run_hysteresis(self, value: Any = None, caller='Hysteresis', source=None, dest=None):
         """evaluate the 'hysteresis' entry of the item — delegates to _hysteresis.run_hysteresis()"""
         run_hysteresis(self, value=value, caller=caller, source=source, dest=dest)
 

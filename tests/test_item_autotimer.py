@@ -274,6 +274,40 @@ class TestTimerPublicMethod(_Base):
         # value is passed as dict {'value': ..., 'caller': ...}
         self.assertTrue(any(isinstance(c.get('value'), dict) and c['value'].get('value') == 99 for c in add_calls))
 
+    def test_invalid_duration_schedules_nothing(self):
+        item = _item(self.sh, 'inv')
+        for duration in ('5 min', None, 'sh.other()'):
+            for auto in (False, True):
+                with self.subTest(duration=duration, auto=auto), self.assertLogs('lib.item', logging.ERROR):
+                    item.timer(duration, 1, auto=auto)
+        self.assertEqual(self.recorder.adds(), [])
+        self.assertIsNone(item._autotimer_time)
+
+    def test_zero_duration_is_valid(self):
+        item = _item(self.sh, 'zero')
+        item.timer('0s', 1)
+        self.assertEqual(len(self.recorder.adds()), 1)
+
+
+class TestInvalidAttributeDuration(_Base):
+    """An invalid duration in the autotimer or cycle attribute starts nothing."""
+
+    def test_autotimer(self):
+        item = _item(self.sh, 'at_inv', autotimer='5 min = 0')
+        item(1)
+        self.assertEqual(self.recorder.adds(), [])
+
+    def test_autotimer_from_item_value(self):
+        setattr(self.sh, 'duration', _item(self.sh, 'duration', 'str', value='5 min'))
+        item = _item(self.sh, 'at_ref', autotimer='sh.duration() = 0')
+        item(1)
+        self.assertEqual(self.recorder.adds(), [])
+
+    def test_cycle(self):
+        item = _item(self.sh, 'cy_inv', cycle='5 min = 0')
+        item._init_start_scheduler()
+        self.assertEqual([call['cycle'] for call in self.recorder.adds()], [None])
+
 
 # ===========================================================================
 # autotimer() public method

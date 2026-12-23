@@ -46,15 +46,50 @@ def _onoff(value: bool) -> str:
     return 'On' if value else 'Off'
 
 
+def _eval_threshold(item, attr: str) -> float | None:
+    """
+    Return the current value of a threshold of *item*.
+
+    :param item: Item instance
+    :param attr: 'upper' or 'lower'
+    :return:     threshold value, 0 if the threshold is not configured, ``None`` if it cannot be evaluated
+    """
+    expression = getattr(item, f'_hysteresis_{attr}_threshold')
+    if expression is None:
+        logger.error(f"Item '{item._path}': hysteresis_{attr}_threshold is not configured, using 0 instead")
+        return 0
+    return item._run_attribute_eval(expression, result_error=None)
+
+
+def _eval_timer(item, attr: str) -> float | None:
+    """
+    Return the current duration of a threshold timer of *item*.
+
+    :param item: Item instance
+    :param attr: 'upper' or 'lower'
+    :return:     duration in seconds, 0 for a negative one, ``None`` if it cannot be evaluated
+    """
+    timer = item._run_attribute_eval(getattr(item, f'_hysteresis_{attr}_timer'), result_error=None)
+    if timer is None:
+        logger.error(f"Item '{item._path}': Hysteresis {attr}-timer cannot be evaluated, keeping the current state")
+    elif timer < 0:
+        logger.warning(
+            f"Item '{item._path}': Hysteresis {attr}-timer evaluated to"
+            f' an value less than zero ({timer}), using 0 instead'
+        )
+        timer = 0
+    return timer
+
+
 def _get_hysteresis_state_string(
-    item, lower: float, upper: float, input_value: float, log: bool = False, txt: str = ''
+    item, lower: float | None, upper: float | None, input_value: float, log: bool = False, txt: str = ''
 ) -> str:
     """
     Return a human-readable representation of the current hysteresis state.
 
     :param item:        Item instance
-    :param lower:       resolved lower threshold value
-    :param upper:       resolved upper threshold value
+    :param lower:       resolved lower threshold value, ``None`` if it cannot be evaluated
+    :param upper:       resolved upper threshold value, ``None`` if it cannot be evaluated
     :param input_value: current value of the hysteresis input item
     :param log:         emit notice-level log messages if True
     :param txt:         context label for log messages
@@ -64,13 +99,13 @@ def _get_hysteresis_state_string(
         logger.notice(f'{item._path}: {txt}')
 
     state = ''
-    if input_value > upper:
+    if lower is not None and upper is not None and input_value > upper:
         if item._hysteresis_upper_timer_active:
             state = 'Timer -> '
         state += 'On'
         if log:
             logger.notice(f' -> {state} - {txt}')
-    elif input_value < lower:
+    elif lower is not None and upper is not None and input_value < lower:
         if item._hysteresis_lower_timer_active:
             state = 'Timer -> '
         state += 'Off'
@@ -97,17 +132,21 @@ def _get_hysteresis_state_string(
 # ---------------------------------------------------------------------------
 
 
-def run_hysteresis(item, value=None, caller='Hysteresis', source=None, dest=None):
+def run_hysteresis(item, value: float, caller='Hysteresis', source=None, dest=None):
     """
     Evaluate the hysteresis state machine for *item*.
 
     Called from Item.__run_hysteresis() which is passed to the scheduler as
-    a callable.
+    a callable. If a threshold or a needed timer duration cannot be evaluated,
+    the item value and a running timer stay as they are.
     """
     item._hysteresis_state_set = None
 
-    upper = item._run_attribute_eval(item._hysteresis_upper_threshold)
-    lower = item._run_attribute_eval(item._hysteresis_lower_threshold)
+    upper = _eval_threshold(item, 'upper')
+    lower = _eval_threshold(item, 'lower')
+    if upper is None or lower is None:
+        logger.error(f"Item '{item._path}': Hysteresis threshold cannot be evaluated, keeping the current state")
+        return
 
     if item._hysteresis_upper_timer_active and value <= upper:
         item._sh.scheduler.remove(item._itemname_prefix + item.id() + '-UpTimer')
@@ -124,13 +163,9 @@ def run_hysteresis(item, value=None, caller='Hysteresis', source=None, dest=None
             item._update_item(True, caller, source, dest)
         else:
             if not item._hysteresis_upper_timer_active and item._value is False:
-                timer = item._run_attribute_eval(item._hysteresis_upper_timer)
-                if timer < 0:
-                    logger.warning(
-                        f"Item '{item._path}': Hysteresis upper-timer evaluated to"
-                        f' an value less than zero ({timer}), using 0 instead'
-                    )
-                    timer = 0
+                timer = _eval_timer(item, 'upper')
+                if timer is None:
+                    return
                 item._hysteresis_upper_timer_active = True
                 next_time = item.shtime.now() + datetime.timedelta(seconds=timer)
                 item._hysteresis_active_timer_ends = next_time
@@ -148,13 +183,9 @@ def run_hysteresis(item, value=None, caller='Hysteresis', source=None, dest=None
             item._update_item(False, caller, source, dest)
         else:
             if not item._hysteresis_lower_timer_active and item._value is True:
-                timer = item._run_attribute_eval(item._hysteresis_lower_timer)
-                if timer < 0:
-                    logger.warning(
-                        f"Item '{item._path}': Hysteresis lower-timer evaluated to"
-                        f' an value less than zero ({timer}), using 0 instead'
-                    )
-                    timer = 0
+                timer = _eval_timer(item, 'lower')
+                if timer is None:
+                    return
                 item._hysteresis_lower_timer_active = True
                 next_time = item.shtime.now() + datetime.timedelta(seconds=timer)
                 item._hysteresis_active_timer_ends = next_time
@@ -184,8 +215,8 @@ def get_hysteresis_state(item):
 
     _time.sleep(0.1)  # prevent execution before xxx_timer_active could be updated
 
-    upper = item._run_attribute_eval(item._hysteresis_upper_threshold)
-    lower = item._run_attribute_eval(item._hysteresis_lower_threshold)
+    upper = _eval_threshold(item, 'upper')
+    lower = _eval_threshold(item, 'lower')
 
     from lib.item.items import Items
 
@@ -223,13 +254,17 @@ def get_hysteresis_data(item):
     """
     _time.sleep(0.1)  # prevent execution before xxx_timer_active could be updated
 
-    upper = item._run_attribute_eval(item._hysteresis_upper_threshold)
+    upper = _eval_threshold(item, 'upper')
     upper_timer = (
-        None if item._hysteresis_upper_timer is None else item._run_attribute_eval(item._hysteresis_upper_timer)
+        None
+        if item._hysteresis_upper_timer is None
+        else item._run_attribute_eval(item._hysteresis_upper_timer, result_error=None)
     )
-    lower = item._run_attribute_eval(item._hysteresis_lower_threshold)
+    lower = _eval_threshold(item, 'lower')
     lower_timer = (
-        None if item._hysteresis_lower_timer is None else item._run_attribute_eval(item._hysteresis_lower_timer)
+        None
+        if item._hysteresis_lower_timer is None
+        else item._run_attribute_eval(item._hysteresis_lower_timer, result_error=None)
     )
 
     from lib.item.items import Items
