@@ -20,6 +20,44 @@ Dies ist ein neues Release von SmartHomeNG. Die Änderungen gegenüber dem Relea
 Release-Notes beschrieben.
 
 
+Veraltete Funktionen, die mit Release 3.0 entfallen
+---------------------------------------------------
+
+Die folgenden Funktionen arbeiten noch, melden sich aber mit einer Warnung (``DEPRECATED``) im Log. Mit dem Release 3.0
+werden sie entfernt:
+
+* **Zugriff auf Plugins mit sh.<Abschnitt>**: Der Ersatz ist ``sh.plugins.<Abschnitt>``, z.B.
+  ``sh.plugins.knx.groupwrite(...)`` statt ``sh.knx.groupwrite(...)``. Die Warnung nennt einmal pro Stelle die Datei und
+  Zeile bzw. das Item. ``tools/upgrade_check.py --fix --only plugin-alias`` stellt Logiken, Userfunctions und Items um.
+
+* **config_etc: false** in der ``etc/smarthome.yaml``: Die Verzeichnisse ``items``, ``structs``, ``logics``, ``scenes``
+  und ``functions`` werden dann nur noch unterhalb von ``etc`` gesucht. Wird der Eintrag entfernt, verschiebt
+  SmartHomeNG die Verzeichnisse beim nächsten Start dorthin. Bei Verwendung von ``--config_dir`` müssen sie von Hand
+  verschoben werden.
+
+* **legacy_instances: true** in der ``etc/smarthome.yaml``: Plugin-Instanzen heißen dann immer wie ihr Abschnitt in der
+  ``etc/plugin.yaml``. Nach dem Entfernen des Eintrags passt ``tools/upgrade_check.py --fix`` die Konfiguration an.
+
+* **Übernahme alter Konfigurationen beim Start**: Das Verschieben der Verzeichnisse nach ``etc``, die Übernahme der
+  Logik-Gruppen aus der ``etc/admin.yaml`` und das Entfernen des Abschnitts ``_groups`` aus der ``etc/logic.yaml``
+  entfallen. Wer von einer Version vor 2.0 auf 3.0 aktualisiert oder eine Sicherung aus einer solchen Version
+  zurückspielt, muss zuvor einmal ein Release 2.x starten.
+
+
+Entfernte Plugins
+-----------------
+
+Die folgenden Plugins funktionieren nicht mehr, waren in Release 2.0 als ``defunct`` gekennzeichnet und sind nicht mehr
+enthalten. Sie werden nicht in das Archive-Repo übernommen, frühere Releases enthalten sie weiterhin. Ihre Abschnitte in
+der ``etc/plugin.yaml`` müssen entfernt werden:
+
+* darksky - Ersatz: piratewthr
+* deebot_ozmo - Ersatz: deebot
+* harmony
+* roomba_980
+* zwave - Alternative: zwave-js über MQTT
+
+
 Änderungen am Core
 ------------------
 
@@ -40,20 +78,36 @@ Release-Notes beschrieben.
   * modules.websocket, modules.admin: access by a name that may belong to a foreign website is logged as a warning.
     IP addresses, names without a dot and names ending in ``.local``, ``.lan``, ``.internal`` or ``.home.arpa`` are not
     affected. For smartVISU the name in the address bar of the browser counts, not the configured websocket address
+
+    * other names, e.g. ``smarthome.fritz.box``, are allowed with the new parameter ``allowed_names`` in
+      ``etc/smarthome.yaml``
+    * the new parameter ``unknown_names`` in ``etc/smarthome.yaml`` sets whether such access is logged (``warn``,
+      default), rejected (``reject``) or not checked (``ignore``). **A later release will change the default to**
+      ``reject``. Add the names you use until then
+    * both parameters are effective without a restart if they are changed in the admin interface
   * modules.admin, modules.http:
 
-    * a changed password is effective immediately. All existing logins become invalid, everyone has to log in again once
-    * passwords and other secrets from configuration data and requests are no longer logged
+    * a changed password is effective immediately. All existing logins become invalid, everyone has to log in again once.
+      This includes the web interfaces of the plugins, open live connections of the admin interface and the password for
+      services
+    * passwords and other secrets from configuration data and requests are no longer logged,
+      nor are item values set in the admin interface
+    * the login of the admin interface is also valid for the web interfaces of the plugins in the same browser. Services
+      keep their own login
+    * the list of web interfaces at ``/plugins`` asks for the login. The same list at ``/plugin/plugins`` has been removed
     * file names in API requests can no longer lead outside the directories for cache, logics and items
     * deleting a logger removes all of its handlers, the thread list shows the correct number of thread pool threads
 
   * modules.websocket:
 
+    * the new parameter ``visu_logs`` limits the logs (memory logs) a visu may read. By default, all logs are readable
     * items with ``visu_acl: deny`` are no longer sent to the visu, neither values nor series. To make an item visible
       but not writable, use ``ro``
     * ``visu_acl`` takes precedence over ``acl`` for reading, too
     * a disconnected visu no longer stops the updates of the other visus
     * looking up the hostname of a visu no longer blocks the websocket server
+    * a visu that is connected but does not take messages no longer delays the other visus. If too many messages are
+      waiting for it, it is disconnected
 
   * modules.mqtt:
 
@@ -61,9 +115,11 @@ Release-Notes beschrieben.
     * if the broker or its name cannot be reached at startup, the module connects as soon as it can. The start of
       SmartHomeNG no longer waits for the connection
     * last will and disconnect are sent on shutdown, the birth message is also sent after a reconnect
+    * a refused login at the broker is logged as an error. The module keeps trying to connect
+    * the ``qos`` given to ``subscribe_topic()`` is kept after a reconnect. With several subscribers, the highest one is used
 
   * lib.model.mqttplugin: several instances of a plugin can subscribe to the same topic. Deleted items no longer
-    receive values
+    receive values. Several subscriptions without item to the same topic are all removed when the plugin stops
   * lib.item:
 
     * deleting an item no longer leaves the plugins stopped which used the item
@@ -77,6 +133,16 @@ Release-Notes beschrieben.
     * ``item.timer()`` with an invalid duration logs an error and no longer sets the value immediately
     * attributes and structs that refer to themselves no longer block or end the start. The reference is logged and
       ignored
+    * a struct that includes other structs gets their whole content, whatever the order of the definitions. References
+      starting with ``.`` always name a struct of the file they are written in
+    * editing an item keeps the attributes it gets from its struct or from the struct of an item above it. They were
+      missing until the next start. If only the struct defines the item, the change is written to the item file with the
+      struct reference. It was lost with the next start
+    * removing the references to an item before deleting it no longer damages an ``on_change`` or ``on_update`` that is
+      written as a single value instead of a list. Entries like ``other = sh.item()`` are removed, too
+    * a list starting with ``merge*`` or ``merge_unique*`` works without the marker directly after creating or editing an
+      item, not only after the next start
+    * a deleted item no longer remains in the ``eval`` (``sum``, ``and``, ...) of the items it triggered
 
   * lib.plugin, lib.module: a section without parameters in ``plugin.yaml`` or ``module.yaml`` is reported and ignored
   * lib.plugin:
@@ -98,12 +164,23 @@ Release-Notes beschrieben.
   * lib.triggertimes: crontabs keep running when the clocks change. In the repeated hour, a crontab whose minute or hour
     starts with ``*`` runs in both passes, any other only in the first one
   * lib.orb: ``sun.rise()`` and ``sun.set()`` with degree and minute offset return the next time in the future.
-    ``moon.phase()`` returns 0 to 7 only
+    ``moon.phase()`` returns 0 to 7 only. ``moon.rise()`` and ``moon.set()`` accept a degree offset. With skyfield, a
+    search starting exactly at an event no longer raises an exception
+  * lib.item: editing an item defined in several item files shows the attributes of all files and changes each one in
+    the file defining it. Removing, renaming and copying such an item also covers all of its files
+  * lib.config: the markers ``merge*`` and ``merge_unique*`` no longer remain as an entry in lists of top-level items.
+    A list starting with ``merge*`` is joined with the list of a struct or of an earlier item file for nested items
+    too, a list starting with ``merge_unique*`` for all items (without duplicates). They used to replace that list.
+    Check items using these markers, their lists may get longer
+  * lib.scheduler: an invalid crontab leaves no job behind, which kept other jobs from being scheduled
+  * lib.network: if sending over a TCP connection fails, the connection is shut down and reconnected once
   * lib.daemon: ``-s``, ``-r`` and ``-l`` no longer send signals to other processes if the pid file is outdated
   * lib.smarthome: a restart keeps the options ``-c``, ``-u``, ``-e`` and ``-p``
-  * lib.shyaml: yaml files are replaced atomically, so a power failure no longer leaves a truncated configuration
+  * lib.shyaml: yaml files are replaced atomically, so a power failure no longer leaves a truncated configuration. The
+    content of checked YAML text is no longer logged
   * lib.backup: a failed restore no longer blocks the next one. The archive is renamed to ``.failed``
-  * lib.shpypi: messages of pip no longer abort the start, the exit code decides
+  * lib.shpypi: messages of pip no longer abort the start, the exit code decides. The path of SmartHomeNG may contain
+    spaces
   * tools:
 
     * db_migrate masks passwords in its output
