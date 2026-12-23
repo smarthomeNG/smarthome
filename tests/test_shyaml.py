@@ -13,7 +13,10 @@ Coverage:
   - Shyaml class            — getvalue, setvalue, getnode
 """
 
+import contextlib
 import os
+import signal
+import stat
 import sys
 import tempfile
 import textwrap
@@ -613,6 +616,156 @@ class TestYamlfileClass(unittest.TestCase):
         yf = shyaml.yamlfile(path)
         yf.load()
         self.assertEqual(yf.getvaluetype('key'), 'bool')
+
+
+def _save_roundtrip(path, value):
+    data = shyaml.get_emptynode()
+    data['key'] = value
+    shyaml.yaml_save_roundtrip(path, data)
+
+
+def _save_plain(path, value):
+    shyaml.yaml_save(path, {'key': value})
+
+
+@contextlib.contextmanager
+def _file_size_limit(size):
+    """Let writing beyond ``size`` bytes of a file fail, as a full disk does."""
+    import resource
+
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, limits[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+        signal.signal(signal.SIGXFSZ, handler)
+
+
+@unittest.skipIf(os.name == 'nt', 'POSIX file semantics')
+class TestAtomicSave(unittest.TestCase):
+    """yaml_save() replaces a file as a whole."""
+
+    save = staticmethod(_save_plain)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        self.path = os.path.join(self.dir, 'test.yaml')
+
+    def _write(self, path, text='key: old\n', mode=0o640):
+        with open(path, 'w') as f:
+            f.write(text)
+        os.chmod(path, mode)
+
+    def _read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def test_old_content_is_not_overwritten_in_place(self):
+        self._write(self.path)
+        os.link(self.path, self.path + '.link')
+
+        self.save(self.path, 'new')
+
+        self.assertEqual('key: new', self._read(self.path).strip())
+        self.assertEqual('key: old\n', self._read(self.path + '.link'))
+
+    def test_failed_write_keeps_the_file_and_leaves_nothing_behind(self):
+        self._write(self.path)
+
+        with _file_size_limit(100), self.assertRaises(OSError):
+            self.save(self.path, 'x' * 1000)
+
+        self.assertEqual('key: old\n', self._read(self.path))
+        self.assertEqual(['test.yaml'], os.listdir(self.dir))
+
+    def test_mode_is_kept(self):
+        self._write(self.path, mode=0o604)
+
+        self.save(self.path, 'new')
+
+        self.assertEqual(0o604, stat.S_IMODE(os.stat(self.path).st_mode))
+
+    def test_new_file_gets_the_mode_of_the_umask(self):
+        self.addCleanup(os.umask, os.umask(0o027))
+
+        self.save(self.path, 'new')
+
+        self.assertEqual(0o640, stat.S_IMODE(os.stat(self.path).st_mode))
+
+    def test_group_is_kept(self):
+        others = [gid for gid in os.getgroups() if gid != os.getegid()]
+        if not others:
+            self.skipTest('no second group')
+        self._write(self.path)
+        os.chown(self.path, -1, others[0])
+
+        self.save(self.path, 'new')
+
+        self.assertEqual(others[0], os.stat(self.path).st_gid)
+
+    def test_symlink_is_followed(self):
+        os.mkdir(os.path.join(self.dir, 'real'))
+        target = os.path.join(self.dir, 'real', 'linked.yaml')
+        self._write(target)
+        os.symlink(target, self.path)
+
+        self.save(self.path, 'new')
+
+        self.assertTrue(os.path.islink(self.path))
+        self.assertIn('new', self._read(target))
+
+    @unittest.skipIf(os.name != 'nt' and os.geteuid() == 0, 'root ignores permissions')
+    def test_writable_file_in_read_only_directory_is_written(self):
+        self._write(self.path)
+        os.chmod(self.dir, 0o500)
+        self.addCleanup(os.chmod, self.dir, 0o700)
+
+        self.save(self.path, 'new')
+
+        self.assertIn('new', self._read(self.path))
+
+    @unittest.skipIf(os.name != 'nt' and os.geteuid() == 0, 'root ignores permissions')
+    def test_write_protected_file_is_not_replaced(self):
+        self._write(self.path, mode=0o400)
+
+        with self.assertRaises(PermissionError):
+            self.save(self.path, 'new')
+
+        self.assertEqual('key: old\n', self._read(self.path))
+
+
+class TestAtomicSaveRoundtrip(TestAtomicSave):
+    """yaml_save_roundtrip() and yamlfile replace a file as a whole."""
+
+    save = staticmethod(_save_roundtrip)
+
+    def test_backup_holds_the_previous_content(self):
+        self._write(self.path)
+        data = shyaml.yaml_load_roundtrip(self.path)
+        assert data is not None
+        data['key'] = 'new'
+
+        shyaml.yaml_save_roundtrip(self.path, data, create_backup=True)
+
+        self.assertEqual('key: old\n', self._read(self.path + '.bak'))
+
+    def test_yamlfile_with_backup_keeps_symlink_and_backup(self):
+        target = os.path.join(self.dir, 'linked.yaml')
+        self._write(target)
+        os.symlink(target, self.path)
+        yamlfile = shyaml.yamlfile(os.path.join(self.dir, 'test'), create_bak=True)
+        yamlfile.load()
+        yamlfile.setvalue('key', 'new')
+
+        yamlfile.save()
+
+        self.assertTrue(os.path.islink(self.path))
+        self.assertIn('new', self._read(target))
+        self.assertEqual('key: old\n', self._read(os.path.join(self.dir, 'test.bak.yaml')))
 
 
 if __name__ == '__main__':

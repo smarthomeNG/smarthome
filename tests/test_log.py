@@ -78,6 +78,23 @@ class TestSaveLoggingConfigVersion(unittest.TestCase):
         self.assertEqual('2.0.0-dev.1', saved['shng_version'])
 
 
+class TestUnreadableLoggingConfig(unittest.TestCase):
+    def test_loading_for_edit_is_refused_and_keeps_the_file(self):
+        content = 'version: 1\nloggers:\n    a:\n        level: INFO\n        level: DEBUG\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'logging.yaml')
+            with open(path, 'w') as f:
+                f.write(content)
+            _log_module.logs_instance = None
+            sh = types.SimpleNamespace(
+                version='v2.0.0', get_config_file=lambda base: path, return_event_listeners=lambda: []
+            )
+            with self.assertRaisesRegex(ValueError, 'level'):
+                Logs(sh).load_logging_config_for_edit()
+            with open(path) as f:
+                self.assertEqual(content, f.read())
+
+
 # ===========================================================================
 # Logs.add_logging_level
 # ===========================================================================

@@ -422,10 +422,12 @@ class Logs:
         Load config from logging.yaml to a dict
 
         If logging.yaml does not contain a 'shng_version' key, a backup is created
+
+        :raises ValueError: if logging.yaml cannot be parsed
         """
         # self.etc_dir = self._sh.get_etcdir()
         conf_filename = self._sh.get_config_file(BASE_LOG)
-        logging_config = shyaml.yaml_load_roundtrip(conf_filename)
+        logging_config = shyaml.yaml_load_roundtrip(conf_filename, raise_on_error=True)
         self.logger.info(
             'load_logging_config_for_edit: shng_version={}'.format(logging_config.get('shng_version', None))
         )

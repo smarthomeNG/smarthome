@@ -31,11 +31,14 @@ are implemented in this library.
 
 """
 
+import errno
 import io
 import logging
 import os
 import re
+import secrets
 import shutil
+import stat
 
 from collections import OrderedDict
 
@@ -262,6 +265,84 @@ _OrderedSafeRepresenter.add_representer(
 )
 
 
+# errors of a directory or mount that does not permit replacing a file which may still be writable
+_NO_REPLACE_ERRNOS = (errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV)
+
+
+def _write_file(filename, text):
+    """
+    Replace the content of a file, so that it holds either the old or the new content at any time.
+
+    The text is written to a temporary file next to the target, which then replaces the target. Symlinks
+    are followed; mode and, where permitted, owner and group of an existing file are kept. A file is
+    overwritten in place if its directory or mount does not permit replacing it.
+
+    :param filename: name of the file to write
+    :param text: new content
+    :raises OSError: the file cannot be written
+    """
+    target = os.path.realpath(filename)
+    try:
+        current = os.stat(target)
+    except FileNotFoundError:
+        current = None
+    # replacing needs no write permission on the file, so a write protected one is left to open()
+    if current is None or os.access(target, os.W_OK):
+        temp = os.path.join(os.path.dirname(target), f'.{os.path.basename(target)}.{secrets.token_hex(4)}.tmp')
+        try:
+            _write_and_replace(temp, target, text, current)
+            return
+        except OSError as e:
+            if e.errno not in _NO_REPLACE_ERRNOS:
+                raise
+        finally:
+            if os.path.exists(temp):
+                os.remove(temp)
+
+    with open(target, 'w', encoding='utf8') as outfile:
+        outfile.write(text)
+        outfile.flush()
+        os.fsync(outfile.fileno())
+
+
+def _write_and_replace(temp, target, text, current):
+    """
+    Write ``text`` to the new file ``temp`` and replace ``target`` with it.
+
+    :param temp: temporary file in the directory of the target
+    :param target: file to replace
+    :param text: new content
+    :param current: stat result of the target, None if it does not exist
+    """
+    # a new file gets the mode given by the umask, a replacement is private until it has the old mode
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if current is None else 0o600)
+    with open(fd, 'w', encoding='utf8') as outfile:
+        outfile.write(text)
+        outfile.flush()
+        if current is not None:
+            _copy_ownership(temp, current)
+            os.chmod(temp, stat.S_IMODE(current.st_mode))
+        os.fsync(outfile.fileno())
+    os.replace(temp, target)
+
+
+def _copy_ownership(filename, current):
+    """
+    Give a file the owner and group of ``current``, as far as the process is permitted to.
+
+    :param filename: file to change
+    :param current: stat result to take owner and group from
+    """
+    if not hasattr(os, 'chown'):
+        return
+    for uid in (current.st_uid, -1):
+        try:
+            os.chown(filename, uid, current.st_gid)
+            return
+        except OSError:
+            pass
+
+
 def yaml_save(filename, data):
     """
     Save contents of an OrderedDict structure to a yaml file
@@ -286,8 +367,7 @@ def yaml_save(filename, data):
     stream = io.StringIO()
     yaml.dump(data, stream)
     sdata = _format_yaml_dump(stream.getvalue())
-    with open(filename, 'w', encoding='utf8') as outfile:
-        outfile.write(sdata)
+    _write_file(filename, sdata)
 
 
 # ==================================================================================
@@ -399,7 +479,8 @@ def yaml_load_roundtrip(filename, raise_on_error=False):
                             "file is legitimately empty" makes the
                             following save() silently truncate the file
                             to just the one change being made, destroying
-                            everything else in it.
+                            everything else in it. A file that does not
+                            exist yields an empty mapping in both cases.
     :type raise_on_error: bool
 
     :return: data structure loaded from file
@@ -419,6 +500,9 @@ def yaml_load_roundtrip(filename, raise_on_error=False):
             setattr(y, _VERSION_ATTR, yaml.version)
             header = _HEADER.match(sdata)
             setattr(y, _HEADER_ATTR, header.group(1) if header else None)
+    except FileNotFoundError as e:
+        logger.error("yaml_load_roundtrip: YAML-file load error in %s: '%s'" % (filename, e))
+        y = CommentedMap()
     except Exception as e:
         message = str(e)
         logger.error("yaml_load_roundtrip: YAML-file load error in %s: '%s'" % (filename, message))
@@ -479,8 +563,7 @@ def yaml_save_roundtrip(filename, data, create_backup=False):
         if os.path.isfile(filename):
             shutil.copy2(filename, filename + '.bak')
 
-    with open(filename, 'w', encoding='utf8') as outfile:
-        outfile.write(sdata)
+    _write_file(filename, sdata)
 
 
 # ==================================================================================
@@ -601,7 +684,7 @@ class yamlfile:
         so there's nothing worth keeping.
         """
         if self._create_bak and os.path.isfile(self.filename_write + YAML_FILE):
-            os.rename(self.filename_write + YAML_FILE, self.filename_bak)
+            shutil.copy2(self.filename_write + YAML_FILE, self.filename_bak)
         if not self.data:
             filepath = self.filename_write + YAML_FILE
             if os.path.isfile(filepath):

@@ -4,7 +4,13 @@ etc/smarthome.yaml flagged `live: True` in modules/core/module.yaml take effect 
 running core when saved from the admin UI; all other options need a restart.
 """
 
+import io
+import json
+import os
+import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from . import common
 
@@ -19,6 +25,14 @@ class _FakeSh:
 
     def get_config_dir(self, name):
         return common.BASE + '/' + name
+
+
+class _FakeShWithEtc(_FakeSh):
+    def __init__(self, etc_dir):
+        self._etc_dir = etc_dir
+
+    def get_config_file(self, base):
+        return os.path.join(self._etc_dir, base + '.yaml')
 
 
 class _FakeModule:
@@ -58,3 +72,45 @@ class TestApplyLiveParams(unittest.TestCase):
         self.sh._pip_command = 'python3 -m pip'
         self.controller.apply_live_params({})
         self.assertFalse(hasattr(self.sh, '_pip_command'))
+
+
+class TestUnreadableConfigIsNotOverwritten(unittest.TestCase):
+    """Saving the core configuration changes no file at all if one of them cannot be parsed."""
+
+    FILES = {
+        'smarthome.yaml': 'default_language: de\n',
+        'holidays.yaml': 'location:\n    country: DE\n',
+        'module.yaml': 'http:\n    module_name: http\nadmin:\n    module_name: admin\n',
+    }
+    HOLIDAYS = {'holidays_country': 'AT', 'holidays_province': '', 'holidays_state': None}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.controller = ConfigController(_FakeModule(_FakeShWithEtc(self._tmp.name)))
+
+    def _assert_nothing_saved(self, broken):
+        files = {**self.FILES, broken: 'a: 1\nduplicate: 1\nduplicate: 2\n'}
+        for name, text in files.items():
+            with open(os.path.join(self._tmp.name, name), 'w') as f:
+                f.write(text)
+        holidays = {**self.HOLIDAYS, **{f'holidays_custom{i}': '' for i in range(1, 6)}}
+        body = json.dumps({'common': {'data': {**holidays, 'tz': 'Europe/Vienna'}}}).encode()
+        request = SimpleNamespace(headers={'Content-Length': len(body)}, body=io.BytesIO(body))
+
+        with patch('modules.admin.api_config.cherrypy.request', request):
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                self.controller.update('core')
+
+        for name, text in files.items():
+            with open(os.path.join(self._tmp.name, name)) as f:
+                self.assertEqual(text, f.read(), name)
+
+    def test_unreadable_smarthome_yaml(self):
+        self._assert_nothing_saved('smarthome.yaml')
+
+    def test_unreadable_module_yaml(self):
+        self._assert_nothing_saved('module.yaml')
+
+    def test_unreadable_holidays_yaml(self):
+        self._assert_nothing_saved('holidays.yaml')

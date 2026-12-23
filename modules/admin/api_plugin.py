@@ -191,7 +191,7 @@ class PluginController(RESTResource):
 
         ensure_plugin_yaml_backup(config_filename, self.logger)
         response = {}
-        plugin_conf = shyaml.yaml_load_roundtrip(config_filename)
+        plugin_conf = shyaml.yaml_load_roundtrip(config_filename, raise_on_error=True)
         sect = plugin_conf.get(id)
         colliding_section = None if sect is not None else self._find_legacy_instance_collision(id, plugin_conf)
         if sect is not None:
@@ -352,7 +352,7 @@ class PluginController(RESTResource):
 
             ensure_plugin_yaml_backup(config_filename, self.logger)
             response = {}
-            plugin_conf = shyaml.yaml_load_roundtrip(config_filename)
+            plugin_conf = shyaml.yaml_load_roundtrip(config_filename, raise_on_error=True)
             sect = plugin_conf.get(id)
             if sect is None:
                 response = {'result': 'error', 'description': "Configuration section '{}' does not exist".format(id)}
@@ -411,7 +411,7 @@ class PluginController(RESTResource):
 
         ensure_plugin_yaml_backup(config_filename, self.logger)
         response = {}
-        plugin_conf = shyaml.yaml_load_roundtrip(config_filename)
+        plugin_conf = shyaml.yaml_load_roundtrip(config_filename, raise_on_error=True)
         sect = plugin_conf.pop(id, None)
         if sect is None:
             response = {'result': 'error', 'description': "Configuration section '{}' does not exist".format(id)}

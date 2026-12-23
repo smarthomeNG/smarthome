@@ -99,6 +99,7 @@ class Logics:
     _logicname_prefix = 'logics.'  # prefix for scheduler names
 
     _groups = {}
+    _groups_loaded = False
 
     def __init__(self, smarthome, userlogicconf, envlogicconf):
         logger.info('Start Logics')
@@ -145,8 +146,14 @@ class Logics:
             if name != '_groups':
                 self._load_logic(name, _config)
 
-        self._groups = self._load_groups()
-        self._cleanup_stale_group_refs()
+        try:
+            self._groups = self._load_groups()
+            self._groups_loaded = True
+        except ValueError:
+            logger.error('Logic groups are not available: etc/logic_groups.yaml cannot be parsed')
+            self._groups = {}
+        if self._groups_loaded:
+            self._cleanup_stale_group_refs()
 
     def _cleanup_stale_group_refs(self):
         """
@@ -223,11 +230,13 @@ class Logics:
         (overwriting any pre-existing backup) so that the migration can never
         re-run and accidentally clobber groups that were added afterwards.
         admin.yaml is the ONLY reader of that file; renaming it is safe.
+
+        :raises ValueError: if logic_groups.yaml cannot be parsed
         """
         groups_filename = self._sh.get_config_file(BASE_LOGIC_GROUPS)
 
         if os.path.isfile(groups_filename):
-            groups_conf = shyaml.yaml_load_roundtrip(groups_filename)
+            groups_conf = shyaml.yaml_load_roundtrip(groups_filename, raise_on_error=True)
             # If admin.yaml still exists alongside logic_groups.yaml, retire it
             # now so it can never re-seed a future migration and clobber groups.
             admconf_filename = self._sh.get_config_file(BASE_ADMIN)
@@ -284,6 +293,13 @@ class Logics:
         return groups
 
     def _save_groups(self):
+        """
+        Write the logic groups to etc/logic_groups.yaml
+
+        :raises ValueError: if the groups could not be loaded at startup
+        """
+        if not self._groups_loaded:
+            raise ValueError('etc/logic_groups.yaml could not be loaded, correct the file and restart SmartHomeNG')
         groups_filename = self._sh.get_config_file(BASE_LOGIC_GROUPS)
         shyaml.yaml_save_roundtrip(groups_filename, self._groups, create_backup=True)
 
@@ -888,9 +904,10 @@ class Logics:
         :param key: key for which the value should be set
         :param value: value to set
 
+        :raises ValueError: if logic.yaml cannot be parsed
         """
         # load /etc/logic.yaml
-        conf = shyaml.yaml_load_roundtrip(self._logic_conf)
+        conf = shyaml.yaml_load_roundtrip(self._logic_conf, raise_on_error=True)
 
         logger.info('set_config_section_key: section={}, key={}, value={}'.format(section, key, str(value)))
         if value is None:
@@ -926,13 +943,15 @@ class Logics:
         :type active: bool
         :type section: str
         :type config_list: list of lists
+
+        :raises ValueError: if logic.yaml cannot be parsed
         """
         if section == '':
             logger.error('update_config_section: No section name specified. Not updatind logics configuration.')
             return False
 
         # load /etc/logic.yaml
-        conf = shyaml.yaml_load_roundtrip(self._logic_conf)
+        conf = shyaml.yaml_load_roundtrip(self._logic_conf, raise_on_error=True)
         if conf is None:
             conf = shyaml.get_emptynode()
 
@@ -1030,16 +1049,17 @@ class Logics:
 
         :return: True, if deletion fas successful
         :rtype: bool
+        :raises ValueError: if logic.yaml cannot be parsed
         """
         # logger.notice(f"delete_logic: This routine implements the deletion of logic '{name}' with_code={with_code} (still in testing)")
+
+        # load /etc/logic.yaml
+        conf = shyaml.yaml_load_roundtrip(self._logic_conf, raise_on_error=True)
 
         # Logik entladen
         if self.is_logic_loaded(name):
             logger.info(f"delete_logic: Logic '{name}' unloaded")
             self.unload_logic(name)
-
-        # load /etc/logic.yaml
-        conf = shyaml.yaml_load_roundtrip(self._logic_conf)
 
         section = conf.get(name, None)
         if section is None:

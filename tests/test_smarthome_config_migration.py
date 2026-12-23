@@ -56,6 +56,16 @@ class TestCheckMigrateConfig(unittest.TestCase):
 
         self.assertIs(True, shyaml.yaml_load_roundtrip(self.smarthome_yaml)['config_etc'])
 
+    def test_unreadable_smarthome_yaml_is_not_overwritten(self):
+        content = 'default_language: de\ntz: a\ntz: b\n'
+        self._write('etc', 'smarthome.yaml', text=content)
+        self._write('items', 'a.yaml')
+
+        self._migrate()
+
+        with open(self.smarthome_yaml) as f:
+            self.assertEqual(content, f.read())
+
     def test_conflicting_file_aborts_and_keeps_both_files(self):
         old = self._write('items', 'a.yaml', text='old')
         new = self._write('etc', 'items', 'a.yaml', text='new')

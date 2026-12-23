@@ -11,6 +11,7 @@ Coverage
 - SmartHome.checkConfigFiles() does not create an etc/admin.yaml any more
 """
 
+import copy
 import os
 import shutil
 import sys
@@ -28,6 +29,7 @@ import lib.shyaml as shyaml
 from lib.constants import DIR_TPL
 from lib.logic import Logics
 from lib.smarthome import SmartHome
+from tests.mock.core import MockSmartHome
 
 BASE_DIR = os.path.join(os.path.dirname(__file__), '..')
 
@@ -80,6 +82,41 @@ class TestLoadGroups(unittest.TestCase):
         groups = Logics._load_groups(self.logics)
 
         self.assertEqual(['Own'], list(groups))
+
+
+class TestUnreadableGroupsFile(unittest.TestCase):
+    """A logic_groups.yaml that cannot be parsed costs neither the groups nor the logics' memberships."""
+
+    GROUPS = 'Own:\n    title: a\n    title: b\n'
+    LOGICS = 'first:\n    filename: a.py\n    logic_groupname: Own\n'
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._write('logic_groups.yaml', self.GROUPS)
+        self._write('logic.yaml', self.LOGICS)
+        sh = copy.copy(MockSmartHome())
+        sh.get_config_file = lambda config, extension='.yaml': os.path.join(self._tmp.name, config + extension)
+        self.logics = Logics(sh, os.path.join(self._tmp.name, 'none'), sh._env_logic_conf_basename)
+
+    def _write(self, name, text):
+        with open(os.path.join(self._tmp.name, name), 'w') as f:
+            f.write(text)
+
+    def _read(self, name):
+        with open(os.path.join(self._tmp.name, name)) as f:
+            return f.read()
+
+    def test_group_memberships_survive_the_start(self):
+        self.assertEqual(self.LOGICS, self._read('logic.yaml'))
+
+    def test_saving_groups_is_refused(self):
+        self.logics._groups['New'] = {'title': 'new'}
+
+        with self.assertRaises(ValueError):
+            self.logics._save_groups()
+
+        self.assertEqual(self.GROUPS, self._read('logic_groups.yaml'))
 
 
 class TestCheckConfigFiles(unittest.TestCase):

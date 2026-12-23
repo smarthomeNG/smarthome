@@ -328,7 +328,7 @@ class LogicsController(RESTResource):
         stored inside logic.yaml) is stripped on every write so it cannot
         accumulate stale data or confuse iteration.
         """
-        logic_conf = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_LOGIC))
+        logic_conf = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_LOGIC), raise_on_error=True)
         changed = False
 
         # Strip legacy _groups section — group definitions belong in logic_groups.yaml only
@@ -581,7 +581,7 @@ class LogicsController(RESTResource):
                 return json.dumps({'result': 'error', 'description': f"Logic name '{new_logicname}' is already in use"})
 
             # Read current config section
-            conf = shyaml.yaml_load_roundtrip(self.logics._logic_conf)
+            conf = shyaml.yaml_load_roundtrip(self.logics._logic_conf, raise_on_error=True)
             old_section = conf.get(logicname, None)
             if old_section is None:
                 return json.dumps({'result': 'error', 'description': f"Logic '{logicname}' not found in configuration"})
@@ -620,7 +620,7 @@ class LogicsController(RESTResource):
                 # destroy the config when old_name == new_name.
                 if self.logics.is_logic_loaded(logicname):
                     self.logics.unload_logic(logicname)
-                conf = shyaml.yaml_load_roundtrip(self.logics._logic_conf)
+                conf = shyaml.yaml_load_roundtrip(self.logics._logic_conf, raise_on_error=True)
                 if logicname in conf:
                     conf[logicname]['filename'] = target_py_filename
                     shyaml.yaml_save_roundtrip(self.logics._logic_conf, conf, True)
@@ -645,7 +645,7 @@ class LogicsController(RESTResource):
             self.logics.update_config_section(True, new_logicname, config_list)
 
             # Remove old config section directly (delete_logic would try to delete the file)
-            conf = shyaml.yaml_load_roundtrip(self.logics._logic_conf)
+            conf = shyaml.yaml_load_roundtrip(self.logics._logic_conf, raise_on_error=True)
             if logicname in conf:
                 del conf[logicname]
                 shyaml.yaml_save_roundtrip(self.logics._logic_conf, conf, True)
@@ -672,7 +672,7 @@ class LogicsController(RESTResource):
         # params = self.get_body()
         self.logger.info(f'LogicsController.save_logic_parameters: logic = {logicname}, params = {params}')
 
-        logic_conf = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_LOGIC))
+        logic_conf = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_LOGIC), raise_on_error=True)
         sect = logic_conf.get(logicname)
         if sect is None:
             response = {'result': 'error', 'description': "Configuration section '{}' does not exist".format(logicname)}

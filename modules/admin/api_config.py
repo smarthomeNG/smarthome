@@ -145,7 +145,7 @@ class ConfigController(RESTResource):
     #
     def update_holidays(self, data):
         filename = self._sh.get_config_file(BASE_HOLIDAY)
-        self.holidays_confdata = shyaml.yaml_load_roundtrip(filename)
+        self.holidays_confdata = shyaml.yaml_load_roundtrip(filename, raise_on_error=True)
         self.logger.info("update_holidays: self.holidays_confdata = '{}'".format(self.holidays_confdata))
         self.logger.info("update_holidays: data['common']['data'] = '{}'".format(data['common']['data']))
 
@@ -316,17 +316,21 @@ class ConfigController(RESTResource):
             hash_plain_passwords(data.get('http', {}).get('data', {}))
             self.logger.info(f'  - update: sections = {list(data)}')
 
+            # load all files before saving the first one, so an unreadable file prevents a partial update
+            self.core_confdata = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_SH), raise_on_error=True)
+            self.module_confdata = shyaml.yaml_load_roundtrip(
+                self._sh.get_config_file(BASE_MODULE), raise_on_error=True
+            )
+
             # update holidays and remove keys from self.core_confdata
             self.update_holidays(data)
 
             # update etc/smarthome.yaml with data from admin frontend
-            self.core_confdata = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_SH))
             self.update_configdict(self.core_confdata, data, 'common')
             shyaml.yaml_save_roundtrip(self._sh.get_config_file(BASE_SH), self.core_confdata, create_backup=True)
             self.apply_live_params(self.core_confdata)
 
             # update etc/module.yaml with data from admin frontend
-            self.module_confdata = shyaml.yaml_load_roundtrip(self._sh.get_config_file(BASE_MODULE))
             self.update_configdict(self.module_confdata['http'], data, 'http')
             self.mod_http = Modules.get_instance().get_module('http')
             hashed_password = data.get('http', {}).get('data', {}).get('hashed_password', '')
@@ -453,7 +457,7 @@ class ConfigController(RESTResource):
         """
         try:
             conf_file = self._sh.get_config_file(BASE_SH)
-            conf = shyaml.yaml_load_roundtrip(conf_file)
+            conf = shyaml.yaml_load_roundtrip(conf_file, raise_on_error=True)
             if conf is None:
                 conf = {}
             conf['config_etc'] = True

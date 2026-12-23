@@ -59,5 +59,40 @@ class TestSavedSectionHasNoRuntimeKeys(unittest.TestCase):
         self.assertEqual(self._section('fresh'), {'plugin_name': 'cli'})
 
 
+class TestUnreadableConfigIsNotOverwritten(unittest.TestCase):
+    """A plugin.yaml the editing loader rejects (duplicate key) keeps its content."""
+
+    CONTENT = 'one:\n    plugin_name: cli\n    port: 1\n    port: 2\ntwo:\n    plugin_name: wol\n'
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+        self.filename = self.tmpdir + '/plugin.yaml'
+        with open(self.filename, 'w') as f:
+            f.write(self.CONTENT)
+        sh = MockSmartHome()
+        self.controller = PluginController(_FakeModule(sh))
+        self.controller.plugins = sh.with_plugins_from(self.tmpdir + '/plugin')
+
+    def _assert_refused(self, call, *args):
+        with patch.object(self.controller, 'get_body', return_value={'config': {'plugin_name': 'cli'}}):
+            with self.assertRaisesRegex(ValueError, 'port'):
+                call(*args)
+        with open(self.filename) as f:
+            self.assertEqual(self.CONTENT, f.read())
+
+    def test_add_is_refused(self):
+        self._assert_refused(self.controller.add, 'fresh')
+
+    def test_update_is_refused(self):
+        self._assert_refused(self.controller.update, 'two')
+
+    def test_delete_is_refused(self):
+        self._assert_refused(self.controller.delete, 'two')
+
+    def test_loading_an_enabled_section_stays_possible(self):
+        self.assertFalse(self.controller._activate_disabled_section('two'))
+
+
 if __name__ == '__main__':
     unittest.main()

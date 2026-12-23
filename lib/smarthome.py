@@ -285,8 +285,8 @@ class SmartHome:
                 sys.exit(255)
             else:
                 # update etc/smarthome.yaml with config_etc = true
-                conf = shyaml.yaml_load_roundtrip(self.get_config_file(BASE_SH))
                 try:
+                    conf = shyaml.yaml_load_roundtrip(self.get_config_file(BASE_SH), raise_on_error=True)
                     if 'config_etc' not in conf or not lib.utils.Utils.to_bool(conf['config_etc']):
                         conf['config_etc'] = True
                         shyaml.yaml_save_roundtrip(self.get_config_file(BASE_SH), conf, create_backup=True)

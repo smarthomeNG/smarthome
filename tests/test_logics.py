@@ -191,3 +191,18 @@ class TestLogicsWithoutConfigFile(unittest.TestCase):
         self.logics.update_config_section(True, 'first', entries)
 
         self.assertEqual(entries, self.logics.read_config_section('first'))
+
+    def test_unreadable_config_is_not_overwritten(self):
+        content = 'first:\n    filename: a.py\n    cycle: 1\n    cycle: 2\nsecond:\n    filename: b.py\n'
+        with open(self.logics._logic_conf, 'w') as f:
+            f.write(content)
+
+        for change in (
+            lambda: self.logics.update_config_section(True, 'third', [['filename', 'c.py', '']]),
+            lambda: self.logics.set_config_section_key('second', 'enabled', False),
+            lambda: self.logics.delete_logic('second'),
+        ):
+            with self.assertRaisesRegex(ValueError, 'cycle'):
+                change()
+            with open(self.logics._logic_conf) as f:
+                self.assertEqual(content, f.read())
