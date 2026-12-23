@@ -160,6 +160,29 @@ import lib.vardir
 lib.vardir.set_var_dir(args.var_dir)
 PIDFILE = lib.vardir.get_pidfile()
 
+
+def persistent_options(args):
+    """
+    Return the command line options a restarted SmartHomeNG needs, with absolute directories.
+
+    :param args: parsed command line arguments
+    :type args: argparse.Namespace
+
+    :return: options and their values, one list element each
+    :rtype: list[str]
+    """
+    options = []
+    if args.pip3_command:
+        options += ['-p', args.pip3_command]
+    if args.config_dir is not None:
+        options += ['-c', os.path.abspath(args.config_dir)]
+    if args.var_dir:
+        options += ['-u', os.path.abspath(os.path.expanduser(args.var_dir))]
+    if args.config_etc:
+        options.append('-e')
+    return options
+
+
 # Only used for Version Check in Plugins to decide if a logger must be explicitly declared
 import bin.shngversion
 
@@ -178,28 +201,23 @@ if shpypi is None:
 core_reqs = shpypi.test_core_requirements(logging=False, pip3_command=args.pip3_command)
 if core_reqs == 0:
     print('Starting SmartHomeNG again...')
-    python_bin = sys.executable
-    if ' ' in python_bin:
-        python_bin = '"' + python_bin + '"'
-    # if we didn't change the working dir (yet), for example...
-    # command = [python_bin] + sys.argv
-    command = [python_bin, os.path.join(BASE, 'bin', 'smarthome.py')]
     # if started with parameter to stay in foreground, don't fork
     if args.foreground or args.interactive or args.debug:
         try:
-            print('os.execv: python_bin={}, sys.argv={}'.format(python_bin, sys.argv))
+            print('os.execv: python_bin={}, sys.argv={}'.format(sys.executable, sys.argv))
             # function call doesn't return; this process is replaced by the new one
-            os.execv(python_bin, [python_bin] + sys.argv)
+            os.execv(sys.executable, [sys.executable] + sys.argv)
         except OSError as e:
-            print('Restart command {} failed with error {}'.format(python_bin, e))
+            print('Restart command {} failed with error {}'.format(sys.executable, e))
             exit(0)
 
+    # without lib.daemon: the packages it imports may only just have been installed
+    command = [sys.executable, os.path.join(BASE, 'bin', 'smarthome.py'), *persistent_options(args), '-R']
     try:
-        command = command[0] + ' ' + command[1] + ' -R'
-        p = subprocess.Popen(command, shell=True)
+        p = subprocess.Popen(command)
         print('Waiting for restart...')
-    except subprocess.SubprocessError as e:
-        print("Restart command '{}' failed with error {}".format(command, e))
+    except (OSError, subprocess.SubprocessError) as e:
+        print('Restart command {} failed with error {}'.format(command, e))
     time.sleep(15)
     exit(0)
 elif core_reqs == -1:
@@ -216,6 +234,8 @@ import lib.backup
 
 from lib.smarthome import SmartHome
 
+lib.daemon.set_restart_options(persistent_options(args))
+
 #####################################################################
 # Globals
 #####################################################################
@@ -230,7 +250,7 @@ def _reload_logics():
     """
     Reload logics through the commandline with option -l
     """
-    pid = lib.daemon.read_pidfile(PIDFILE)
+    pid = lib.daemon.running_pid(PIDFILE)
     if pid:
         os.kill(pid, signal.SIGHUP)
 
@@ -250,7 +270,7 @@ if __name__ == '__main__':
 
     extern_conf_dir = BASE
     if args.config_dir is not None:
-        extern_conf_dir = os.path.normpath(args.config_dir)
+        extern_conf_dir = os.path.abspath(args.config_dir)
 
     lib.backup.make_backup_directories(BASE)
 

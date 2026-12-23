@@ -34,6 +34,34 @@ logger = logging.getLogger(__name__)
 
 DAEMON_UMASK = 0o002  # files of the daemon are writable for owner and group, not for others
 
+_restart_options: list[str] = []
+
+
+def set_restart_options(options):
+    """
+    Set the command line options a restarted SmartHomeNG gets.
+
+    :param options: options and their values, one list element each
+    :type options: list[str]
+    """
+    global _restart_options
+    _restart_options = list(options)
+
+
+def restart_command(base_dir, action='-r'):
+    """
+    Return the command that restarts SmartHomeNG, to be run without a shell.
+
+    :param base_dir: base directory of the installation
+    :param action: command line option telling the new process to replace the running one
+    :type base_dir: str
+    :type action: str
+
+    :return: interpreter, script and options
+    :rtype: list[str]
+    """
+    return [sys.executable, os.path.join(base_dir, 'bin', 'smarthome.py'), *_restart_options, action]
+
 
 def daemonize(pidfile, stdin='/dev/null', stdout='/dev/null', stderr=None):
     """
@@ -215,38 +243,61 @@ def check_sh_is_running(pidfile):
         fh.close()
 
 
+def running_pid(pidfile):
+    """
+    Return the PID of the SmartHomeNG instance that holds the lock on the pidfile.
+
+    The number in a pidfile that no process holds locked may belong to any other process, so it must not
+    be signalled; such a stale file is reported.
+
+    :param pidfile: Name of the pidfile to check
+    :type pidfile: str
+
+    :return: PID of the running SmartHomeNG, 0 if none is running or the PID cannot be read
+    :rtype: int
+    """
+    pid = read_pidfile(pidfile)
+    if check_sh_is_running(pidfile):
+        return pid
+    if pid:
+        logger.warning(f'Stale pidfile {pidfile}: no running SmartHomeNG holds it, process {pid} is left alone')
+    return 0
+
+
 def kill(pidfile, waittime=15, pid0_warning=True):
     """
-    This method kills the process identified by pidfile.
+    Stop the SmartHomeNG instance that holds the lock on the pidfile.
 
     :param pidfile: Name of the pidfile identifying the process to kill
     :param waittime: Number of seconds to wait before killing the process
+    :param pid0_warning: log an error if the pidfile holds no PID
     :type pidfile: str
     :type waittime: int
+    :type pid0_warning: bool
     """
 
-    pid = read_pidfile(pidfile)
-    if pid == 0 and pid0_warning:
+    if read_pidfile(pidfile) == 0 and pid0_warning:
         logger.error(
             'SmartHomeNG cannot run with a process ID of 0, probably no instance of SmartHomeNG running otherwise kill SmartHomeNG manually'
         )
         return
-    if psutil.pid_exists(pid):
-        logger.warning('Stopping SmartHomeNG, please wait...')
+    pid = running_pid(pidfile)
+    if pid == 0:
+        return
+    logger.warning('Stopping SmartHomeNG, please wait...')
+    try:
         p = psutil.Process(pid)
-        if p is not None:
-            p.terminate()
+        p.terminate()
+        try:
+            p.wait(timeout=waittime)
+        except psutil.TimeoutExpired:
+            pass
+        if p.is_running():
+            logger.warning('Trying to terminate SmartHomeNG timed out, killing process')
+            p.kill()
             try:
-                p.wait(timeout=waittime)
-            except Exception:
+                p.wait(timeout=5)
+            except psutil.TimeoutExpired:
                 pass
-            if p.is_running():
-                logger.warning('Trying to terminate SmartHomeNG timed out, killing process')
-                p.kill()
-                try:
-                    p.wait(timeout=5)
-                except Exception:
-                    pass
-    elif pid != 0:
-        logger.warning('No instance of SmartHomeNG running')
-    return
+    except psutil.NoSuchProcess:
+        pass

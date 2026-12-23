@@ -995,17 +995,13 @@ class SmartHome:
             if source != '':
                 source = ', initiated by ' + source
             self._logger_main.notice(f'--------------------   SmartHomeNG restarting{source}   --------------------')
-            # python_bin could contain spaces (at least on windows)
-            python_bin = sys.executable
-            if ' ' in python_bin:
-                python_bin = f'"{python_bin}"'
-            command = python_bin + ' ' + os.path.join(self._base_dir, 'bin', 'smarthome.py') + ' -r'
-            self._logger.info(f"Restart command = '{command}'")
+            command = lib.daemon.restart_command(self._base_dir)
+            self._logger.info(f'Restart command = {command}')
             try:
-                subprocess.Popen(command, shell=True)
+                subprocess.Popen(command)
                 exit(5)  # exit code 5 -> for systemctl to restart SmartHomeNG
-            except subprocess.SubprocessError as e:
-                self._logger.error(f"Restart command '{command}' failed with error {e}")
+            except (OSError, subprocess.SubprocessError) as e:
+                self._logger.error(f'Restart command {command} failed with error {e}')
 
     def list_threads(self, txt):
         cp_threads = 0
