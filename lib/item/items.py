@@ -982,7 +982,6 @@ class Items:
             self.__items.append(path)
         self.__item_dict[path] = item
 
-    @_exclusive_item_operation
     def _plugins_remove_item(self, item):
         """
         Call plugin.remove_item() of every loaded plugin for *item*; a failing plugin is logged and skipped
@@ -1022,6 +1021,20 @@ class Items:
                         pass
                     item.add_method_trigger(update)
 
+    def _resume_plugins(self, plugins, operation):
+        """
+        Start those of *plugins* again that an item operation has stopped; a failing plugin is logged and skipped
+
+        :param plugins: the plugins that were running before the operation
+        :param operation: description of the operation for the log
+        """
+        for plugin in plugins:
+            if not plugin.alive:
+                try:
+                    plugin.run()
+                except Exception as e:
+                    self.logger.warning(f"Plugin '{plugin}' failed to resume after {operation}: {e}")
+
     def _refresh_inherited_instances(self, item, old_instance, notify_plugins):
         """
         Pass a changed effective ``instance`` of an edited item on to the descendants that inherit it
@@ -1042,6 +1055,7 @@ class Items:
             if notify_plugins:
                 self._plugins_parse_item(child)
 
+    @_exclusive_item_operation
     def edit_item(self, item, config, notify_plugins=True):
         """
         Edit an existing item's attributes at runtime, in place — preserves
@@ -1179,14 +1193,7 @@ class Items:
 
             self._refresh_inherited_instances(item, old_instance, notify_plugins)
         finally:
-            for plugin in paused_plugins:
-                if not plugin.alive:
-                    try:
-                        plugin.run()
-                    except Exception as e:
-                        self.logger.warning(
-                            f"Plugin '{plugin}' failed to resume after edit of item '{item.property.path}': {e}"
-                        )
+            self._resume_plugins(paused_plugins, f"edit of item '{item.property.path}'")
 
         # Preserved value may not be valid for a new type
         try:
@@ -1217,6 +1224,9 @@ class Items:
         effect of removing the parent's own yaml node; every descendant is
         removed individually, deepest first, each via its own source file.
 
+        A plugin that stops itself because it used a removed item is started
+        again, once for the whole operation.
+
         :param item: The item to delete
         :param persist: If True (default), also remove the item's entry
                          from the yaml file it was defined in (``item.
@@ -1244,8 +1254,22 @@ class Items:
                 f"Item '{item.property.path}' has {len(children)} sub-item(s) — set recursive to delete them too"
             )
 
-        for child in children:
-            self.remove_item(child, persist=persist, recursive=True)
+        running_plugins = [p for p in item.plugins.return_plugins() if getattr(p, 'alive', False)]
+        path = item.property.path
+        try:
+            self._remove_item_tree(item, persist)
+        finally:
+            self._resume_plugins(running_plugins, f"removal of item '{path}'")
+
+    def _remove_item_tree(self, item, persist):
+        """
+        Remove *item* and all its sub-items, deepest first; plugins using them are left stopped
+
+        :param item: the item to remove
+        :param persist: also remove the entries from the yaml files, see remove_item()
+        """
+        for child in list(item.return_children()):
+            self._remove_item_tree(child, persist)
 
         path = item.property.path
         source_filename = item._filename
@@ -1420,14 +1444,7 @@ class Items:
                             f"Plugin '{plugin}' rename_item() failed for item '{descendant_new_path}': {e}"
                         )
         finally:
-            for plugin in paused_plugins:
-                if not plugin.alive:
-                    try:
-                        plugin.run()
-                    except Exception as e:
-                        self.logger.warning(
-                            f"Plugin '{plugin}' failed to resume after rename of item '{old_path}': {e}"
-                        )
+            self._resume_plugins(paused_plugins, f"rename of item '{old_path}'")
 
         if target_filename is not None:
             if target_filename == item._filename:

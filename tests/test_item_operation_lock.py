@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import unittest
+from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -91,6 +92,21 @@ class TestItemOperationLock(_PersistedBase):
         self.assertIsNotNone(self.items.return_item('other'))
         self.assertIsNone(self.items.return_item('fresh'))
         self.assertIsNotNone(self.items.return_item('renamed'))
+
+    def test_refused_edit_changes_nothing(self):
+        items: Any = self.items
+        other: Any = self.other
+        dependent = items.create_item(
+            'dependent', {'type': 'num', 'eval': 'value', 'eval_trigger': 'other'}, persist=False
+        )
+        thread = self._rename_in_background(self.target, 'renamed')
+        try:
+            with self.assertRaises(ItemOperationBusyError):
+                items.edit_item(dependent, {'type': 'num', 'eval': 'value * 2', 'eval_trigger': 'other'})
+        finally:
+            self._finish(thread)
+
+        self.assertEqual([dependent], other.get_item_triggers())
 
     def test_busy_error_names_the_running_operation(self):
         thread = self._rename_in_background(self.target, 'renamed')
