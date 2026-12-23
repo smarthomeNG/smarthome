@@ -36,8 +36,7 @@ DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 #fi
 
 
-cd $DIR
-cd ..
+cd "$DIR/.." || exit 2
 SHNG_BASEDIR=`pwd`
 
 if [ ! -d venvs ]; then
@@ -48,21 +47,47 @@ if [ ! -d venvs ]; then
     exit 2
 fi
 
-cd $DIR
+cd "$DIR" || exit 2
 VENV_NAME=$1
 if [ $# -eq 2 ]; then
     VENV_NAME=$2
 fi
 
+# the name becomes part of the path that gets deleted
+if [[ ! "$VENV_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo
+    echo "ERROR: Invalid venv name '$VENV_NAME' (allowed: letters, digits, '.', '_' and '-')"
+    echo
+    exit 1
+fi
+VENV_DIR="$SHNG_BASEDIR/venvs/py_$VENV_NAME"
+
 # deactivate an active virtual environment
 deactivate 2>/dev/null
 #echo Ergebnis: $?
 
-rm -r py_$VENV_NAME 2>/dev/null
+if ! command -v "python$1" >/dev/null 2>&1; then
+    echo
+    echo "ERROR: 'python$1' not found, no virtual environment created"
+    echo
+    exit 4
+fi
 
-python$1 -m venv ../venvs/py_$VENV_NAME
+# only a virtual environment of its own is deleted: no link and no other directory
+if [ -L "$VENV_DIR" ] || { [ -e "$VENV_DIR" ] && [ ! -f "$VENV_DIR/pyvenv.cfg" ]; }; then
+    echo
+    echo "ERROR: '$VENV_DIR' exists and is not a virtual environment (link or no pyvenv.cfg)."
+    echo "       Please check and remove it yourself."
+    echo
+    exit 3
+fi
+if [ -d "$VENV_DIR" ]; then
+    rm -rf -- "$VENV_DIR" || exit 3
+fi
 
-source $DIR/act $VENV_NAME >/dev/null
+"python$1" -m venv "$VENV_DIR" || exit 4
+
+source "$DIR/act" "$VENV_NAME" >/dev/null
 pip install --upgrade pip >/dev/null
 pip install wheel >/dev/null
 

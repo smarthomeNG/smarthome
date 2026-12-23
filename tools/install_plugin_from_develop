@@ -21,6 +21,12 @@ if [ $# -eq 0 ]; then
     exit 1
 fi
 PLUGIN_NAME=$1
+if [[ ! "$PLUGIN_NAME" =~ ^[A-Za-z0-9_]+$ ]]; then
+    echo
+    echo "ERROR: Invalid plugin name '$PLUGIN_NAME' (allowed: letters, digits and '_')"
+    echo
+    exit 1
+fi
 DEVELOP_PLUGIN=$PLUGIN_NAME"_dev"
 
 # get directory where this script is stored
@@ -28,17 +34,14 @@ SOURCE=${BASH_SOURCE[0]}
 DIR=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 
 # get BASE directory of SmartHomeNG
-cd $DIR
-cd ..
+cd "$DIR/.." || exit 1
 SHNG_BASEDIR=`pwd`
 
 echo "SmartHomeNG base directory: $SHNG_BASEDIR"
 echo
 
-cd $SHNG_BASEDIR
-cd var
-mkdir downloads 2>/dev/null
-cd downloads
+mkdir -p "$SHNG_BASEDIR/var/downloads"
+cd "$SHNG_BASEDIR/var/downloads" || exit 1
 
 echo "Downloading plugins from develop branch"
 
@@ -47,13 +50,26 @@ unzip -o develop.zip >/dev/null
 rm develop.zip
 
 echo
-if test -d plugins-develop/$PLUGIN_NAME; then
+if test -d "plugins-develop/$PLUGIN_NAME"; then
     echo "Installing plugin '$PLUGIN_NAME' from develop branch as plugin '$DEVELOP_PLUGIN'"
     echo
-    rm $SHNG_BASEDIR/plugins/$DEVELOP_PLUGIN  2>/dev/null
+    TARGET="$SHNG_BASEDIR/plugins/$DEVELOP_PLUGIN"
+    # an installed version may hold local changes: move it out of plugins/ instead of overwriting it
+    if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+        BACKUP_BASE="$SHNG_BASEDIR/var/backup/plugins/${DEVELOP_PLUGIN}_$(date +%Y%m%d-%H%M%S)"
+        BACKUP="$BACKUP_BASE"
+        COUNT=1
+        while [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; do
+            COUNT=$((COUNT + 1))
+            BACKUP="${BACKUP_BASE}_$COUNT"
+        done
+        mkdir -p "$SHNG_BASEDIR/var/backup/plugins" && mv "$TARGET" "$BACKUP" || exit 1
+        echo "Previous installation moved to $BACKUP"
+        echo
+    fi
 
-    cp -r plugins-develop/$PLUGIN_NAME $SHNG_BASEDIR/plugins/$DEVELOP_PLUGIN
-    chmod -R 775 $SHNG_BASEDIR/plugins/$DEVELOP_PLUGIN
+    cp -r "plugins-develop/$PLUGIN_NAME" "$TARGET" || exit 1
+    chmod -R 775 "$TARGET"
     rm -r plugins-develop
 
 else
