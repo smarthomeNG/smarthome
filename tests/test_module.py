@@ -22,6 +22,8 @@
 #########################################################################
 
 from . import common
+import os
+import tempfile
 import unittest
 import logging
 
@@ -68,6 +70,20 @@ class TestModule(unittest.TestCase):
         # reference to 'good's instance
         self.assertEqual(self.modules._modules.count(good), 1)
         self.assertEqual(list(self.modules._moduledict.values()).count(good), 1)
+
+    def test_section_without_parameters_is_reported_and_the_others_are_loaded(self):
+        valid = 'dummy:\n    class_name: dummy\n    class_path: tests.resources.module_dummy\n'
+        for invalid in ('broken:\n', 'broken: text\n'):
+            with self.subTest(section=invalid), tempfile.TemporaryDirectory() as tmpdir:
+                with open(os.path.join(tmpdir, 'module.yaml'), 'w') as f:
+                    f.write(invalid + valid)
+                sh = MockSmartHome()
+
+                with self.assertLogs('lib.module', 'ERROR') as logs:
+                    modules = sh.with_modules_from(os.path.join(tmpdir, 'module'))
+
+                self.assertIsNotNone(modules.get_module('dummy'))
+                self.assertIn("'broken'", logs.output[0])
 
 
 if __name__ == '__main__':

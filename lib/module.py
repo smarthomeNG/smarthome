@@ -102,6 +102,9 @@ class Modules:
 
         for module in _conf:
             logger.debug(f'Modules, section: {module}')
+            if not isinstance(_conf[module], dict):
+                logger.error(f"Module configuration section '{module}' has no parameters, the section is ignored")
+                continue
             module_name, self.meta = self._get_modulename_and_metadata(module, _conf[module])
             if module_name != '' and self.meta is not None:
                 if self.meta.test_shngcompatibility() and self.meta.test_pythoncompatibility():

@@ -58,6 +58,7 @@ import logging
 import threading
 import collections
 import os.path  # until Backend is modified
+from types import ModuleType
 from typing import NamedTuple
 
 from importlib import import_module, reload
@@ -309,12 +310,16 @@ class Plugins:
         after the section. Call this before loading plugins at runtime, so that sections added or removed
         since startup are taken into account.
 
-        :return: the parsed configuration and warnings for the user (also logged as warnings)
+        :return: the parsed configuration without sections that have no parameters, and warnings for the user
+                 (also logged as warnings)
         """
         conf = lib.config.parse_basename(self._configfile, configtype='plugin')
+        self._section_names = set(conf)
+        for name in [name for name, section in conf.items() if not isinstance(section, dict)]:
+            logger.error(f"Plugin configuration section '{name}' has no parameters, the section is ignored")
+            del conf[name]
         old_count = self._plugins_count
         self._plugins_count = self._count_plugin_usage(conf)
-        self._section_names = set(conf)
         notices = self._unnamed_instance_notices(old_count, conf)
         for notice in notices:
             logger.warning(notice)
@@ -652,6 +657,7 @@ class Plugins:
                             logger.warning(
                                 f"Plugin '{str(classpath).split('.')[1]}' from section '{configname}' not loaded - exception {e}"
                             )
+                            self._discard_plugin(plugin_thread.plugin)
                 except Exception as e:
                     logger.exception(
                         f"Plugin '{str(classpath).split('.')[1]}' {plugin_version} from section '{configname}'\nException: {e}\nrunning SmartHomeNG {self._sh.version} / plugins {self._sh.plugins_version}"
@@ -666,19 +672,68 @@ class Plugins:
         reloaded — so it doesn't miss items it would normally see during the
         regular startup sequence (items loaded, then plugins parse them).
 
+        An item the plugin fails on is logged and skipped, like for items created
+        while the plugin is loaded.
+
         :param plugin: the plugin instance to parse existing items for
         """
         if not hasattr(plugin, PLUGIN_PARSE_ITEM):
             return
 
         for item in self._sh.items.return_items():
-            update = plugin.parse_item(item)
+            try:
+                update = plugin.parse_item(item)
+            except Exception as e:
+                logger.exception(
+                    f"Plugin '{plugin.get_shortname()}' failed in parse_item() for item '{item.property.path}' and "
+                    f'does not use the item: {e.__class__.__name__}: {e}'
+                )
+                continue
             if update:
                 try:
                     plugin.add_item(item, updating=True)
                 except Exception:
                     pass
                 item.add_method_trigger(update)
+
+    def _discard_plugin(self, plugin: SmartPlugin) -> None:
+        """
+        Undo everything a plugin registered before loading it failed: schedulers, item bindings and references
+
+        :param plugin: the plugin instance that is not going to be used
+        """
+        # without super().__init__() the plugin's item and scheduler data are shared with other plugins
+        if getattr(plugin, '_smartplugin_super_init_done', False):
+            plugin.scheduler_remove_all()
+            for item in plugin.get_item_list():
+                try:
+                    plugin.remove_item(item)
+                except Exception as e:
+                    logger.warning(f"Plugin '{plugin.get_configname()}': error on releasing item {item}: {e}")
+                for trigger in list(item.get_method_triggers()):
+                    if getattr(trigger, '__self__', None) is plugin:
+                        item.remove_method_trigger(trigger)
+        self._remove_references(plugin)
+
+    def _remove_references(self, plugin: SmartPlugin) -> None:
+        """
+        Remove a plugin from the lists of plugins and threads, from the plugin dict and from ``sh`` and ``sh.plugins``
+
+        :param plugin: the plugin instance to forget
+        """
+        for thread_list in (self._threads, self.threads_early, self.threads_late):
+            thread_list[:] = [thread for thread in thread_list if thread.plugin is not plugin]
+        self._plugins[:] = [loaded for loaded in self._plugins if loaded is not plugin]
+        for key in [key for key, loaded in self._plugindict.items() if loaded is plugin]:
+            del self._plugindict[key]
+
+        configname = plugin.get_configname()
+        for owner in (self._sh, self):
+            if getattr(owner, configname, None) is plugin:
+                try:
+                    delattr(owner, configname)
+                except Exception as e:
+                    logger.warning(f'error on removing {configname} ref from {owner}: {e}')
 
     def unload_plugin(self, configname: str) -> bool:
         """
@@ -697,8 +752,6 @@ class Plugins:
             logger.warning(f'Plugin {configname} not found, aborting')
             return False
 
-        mythread = self.get_pluginthread(configname)
-
         instance = myplugin.get_instance_name()
         plgname = myplugin.get_shortname()
 
@@ -714,11 +767,7 @@ class Plugins:
             # execute de-initialization code of the plugin
             myplugin.deinit()
 
-            for thread_list in (self._threads, self.threads_early, self.threads_late):
-                if mythread in thread_list:
-                    thread_list.remove(mythread)
-                    break
-            self._plugins.remove(myplugin)
+            self._remove_references(myplugin)
             logger.debug('Plugins._plugins nach remove ({}) = {}'.format(len(self._plugins), self._plugins))
             logger.debug('Plugins._threads nach remove ({}) = {}'.format(len(self._threads), self._threads))
 
@@ -734,34 +783,7 @@ class Plugins:
             gc.collect()
             logger.debug(f'myplugin referrer cnt2= {len(gc.get_referrers(myplugin))}')
 
-            # remove references in plugins data
-            if self._plugindict.get(plgname, None) is myplugin:
-                try:
-                    del self._plugindict[plgname]
-                except Exception as e:
-                    logger.warning(f'error on removing {plgname} from plugindict: {e}')
-
-            if self._plugindict.get(plgname + '#' + instance, None) is myplugin:
-                try:
-                    del self._plugindict[plgname + '#' + instance]
-                except Exception as e:
-                    logger.warning(f'error on removing {plgname + "#" + instance} from plugindict: {e}')
-
-            # remove references in sh and plugins objects
-            if getattr(self._sh, configname, None) is myplugin:
-                try:
-                    delattr(self._sh, configname)
-                except Exception as e:
-                    logger.warning(f'error on removing {configname} ref from sh object: {e}')
-
-            if getattr(self, configname, None) is myplugin:
-                try:
-                    delattr(self, configname)
-                except Exception as e:
-                    logger.warning(f'error on removing {configname} ref from plugins object: {e}')
-
             # remove objects itselves
-            del mythread
             del myplugin
 
             try:
@@ -1188,6 +1210,36 @@ class PluginWrapper(threading.Thread):
         self.get_implementation()._plgtype = self.meta.get_string('type')
         self.get_implementation().metadata = self.meta
         self.get_implementation()._itemlist = []
+
+        try:
+            self._init_plugin(plg_section, classname, classpath, args, instance, module)
+        except Exception:
+            self._discard_plugin()
+            raise
+        if not self._init_complete:
+            self._discard_plugin()
+
+    def _discard_plugin(self) -> None:
+        """Undo what the plugin registered before its initialization failed"""
+        if _plugins_instance:
+            _plugins_instance._discard_plugin(self.plugin)
+
+    def _init_plugin(
+        self, plg_section: str, classname: str, classpath: str, args: dict, instance: str, module: ModuleType
+    ) -> None:
+        """
+        Check the parameters, run ``__init__()`` of the plugin and make it available as ``sh.<section>``
+
+        ``self._init_complete`` tells whether the plugin can be used.
+
+        :param plg_section: Section name in plugin configuration file (etc/plugin.yaml)
+        :param classname: Name of the (main) class in the plugin
+        :param classpath: Path to the Python file containing the class
+        :param args: Parameter as specified in the configuration file (etc/plugin.yaml)
+        :param instance: Name of the instance of the plugin
+        :param module: Python module containing the class
+        """
+        smarthome = self._sh
 
         # get arguments defined in __init__ of plugin's class to self.args
         # exec("self.args = inspect.getfullargspec({0}.{1}.__init__)[0][1:]".format(classpath, classname))

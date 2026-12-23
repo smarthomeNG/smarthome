@@ -24,6 +24,7 @@
 from . import common
 import unittest
 import logging
+from typing import Any
 
 from lib.metadata import Metadata
 
@@ -272,6 +273,63 @@ class ListlenTest(unittest.TestCase):
     def test_get_itemdefinition_listlen_does_not_raise(self):
         self.meta.itemdefinitions = {'mylist': {'type': 'list', 'listlen': 2}}
         self.assertEqual(self.meta.get_itemdefinition_listlen('mylist'), 2)
+
+
+class FixedLengthListTest(unittest.TestCase):
+    """Values for the type ``list(<len>)`` with a wrong number of elements are handled like other invalid values."""
+
+    def setUp(self):
+        self.sh = MockSmartHome()
+        self.meta = Metadata(self.sh, 'listlen', 'plugin', 'tests/resources/test_metadata_listlen')
+
+    def check(self, **args):
+        return self.meta.check_parameters({'required': ['a', 'b'], **args})[:2]
+
+    def test_list_of_the_defined_length_is_used(self):
+        params, ok = self.check(with_default=[7, 8, 9])
+
+        self.assertTrue(ok)
+        self.assertEqual([7, 8, 9], params['with_default'])
+
+    def test_wrong_length_is_reported_and_replaced_by_the_default(self):
+        for value, length in (([7, 8], 2), ([6, 7, 8, 9], 4), ('7', 1), ('', 1)):
+            with self.subTest(value=value), self.assertLogs('lib.metadata', 'ERROR') as logs:
+                params, ok = self.check(with_default=value)
+
+                self.assertTrue(ok)
+                self.assertEqual([1, 2, 3], params['with_default'])
+                message = next(line for line in logs.output if "'with_default'" in line)
+                self.assertIn(f'list has {length} elements instead of 3', message)
+
+    def test_wrong_length_of_a_mandatory_parameter_is_an_error(self):
+        with self.assertLogs('lib.metadata', 'ERROR') as logs:
+            _, ok = self.check(required=['a'])
+
+        self.assertFalse(ok)
+        message = next(line for line in logs.output if "'required'" in line)
+        self.assertIn('list has 1 elements instead of 2', message)
+
+    def test_parameter_without_default_is_empty_if_not_configured(self):
+        with self.assertNoLogs('lib.metadata', 'ERROR'):
+            self.assertEqual([], self.meta.get_parameter_defaultvalue('without_default'))
+
+    def test_default_of_wrong_length_is_reported(self):
+        with self.assertLogs('lib.metadata', 'ERROR') as logs:
+            self.assertEqual([], self.meta.get_parameter_defaultvalue('invalid_default'))
+
+        self.assertIn("'invalid_default'", logs.output[0])
+        self.assertIn('list has 1 elements instead of 3', logs.output[0])
+
+    def test_item_attribute_of_wrong_length_is_reported(self):
+        items: Any = self.sh.items
+        item = items.create_item('listlen', {'type': 'num'}, persist=False)
+
+        self.assertEqual([1, 2], self.meta.check_itemattribute(item, 'listlen_attribute', [1, 2]))
+        with self.assertLogs('lib.metadata', 'WARNING') as logs:
+            self.assertEqual('', self.meta.check_itemattribute(item, 'listlen_attribute', [1]))
+
+        self.assertIn("'listlen_attribute'", logs.output[0])
+        self.assertIn('list has 1 elements instead of 2', logs.output[0])
 
 
 if __name__ == '__main__':

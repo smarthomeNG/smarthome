@@ -29,6 +29,25 @@ class TestInstanceCountIgnoresDisabledSections(unittest.TestCase):
         self.assertIsNone(self.plugins.get_pluginthread('lone_disabled'))
 
 
+class TestInvalidSection(unittest.TestCase):
+    """A section without parameters is reported and does not keep the other sections from being loaded."""
+
+    def test_other_sections_are_loaded(self):
+        valid = SECOND_SECTION.replace('    instance: second\n', '')
+        for invalid in ('broken:\n', 'broken: text\n'):
+            with self.subTest(section=invalid), tempfile.TemporaryDirectory() as tmpdir:
+                with open(os.path.join(tmpdir, 'plugin.yaml'), 'w') as f:
+                    f.write(invalid + valid)
+                sh = MockSmartHome()
+
+                with self.assertLogs('lib.plugin', 'ERROR') as logs:
+                    plugins = sh.with_plugins_from(os.path.join(tmpdir, 'plugin'))
+
+                self.assertIsNotNone(plugins.return_plugin('second'))
+                self.assertIn("'broken'", logs.output[0])
+                self.assertIn('broken', plugins.get_section_names())
+
+
 SECOND_SECTION = """
 second:
     plugin_name: wol

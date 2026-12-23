@@ -1,0 +1,26 @@
+# Metadata for the tests of lists with a fixed length (tests/test_metadata.py)
+plugin:
+    type: system
+    description:
+        de: 'Test-Fixture fuer Listen fester Laenge'
+        en: 'Test fixture for lists of a fixed length'
+    version: 1.0.0
+    multi_instance: False
+    classname: None
+
+parameters:
+    without_default:
+        type: list(3)
+    with_default:
+        type: list(3,int)
+        default: [1, 2, 3]
+    invalid_default:
+        type: list(3)
+        default: [1]
+    required:
+        type: list(2)
+        mandatory: True
+
+item_attributes:
+    listlen_attribute:
+        type: list(2,int)

@@ -795,7 +795,7 @@ class Metadata:
 
     def _test_value(self, value, definition):
         """
-        Returns True, if the value can be converted to specified type
+        Returns True, if the value can be converted to specified type and a list has the defined length
 
         :param value: value to be checked
         :param definition: definition dict of parameter/attribute
@@ -812,8 +812,25 @@ class Metadata:
                 subtype = definition.get('listtype', ['?'])
             #    if subtype != '':
             #        logger.warning("_test_value '{}': before _test_valuetype(): typ = {}, subtype = {}, value = {}".format(param, typ, subtype, value))
-            return self._test_valuetype(typ, subtype, value)
+            return self._test_valuetype(typ, subtype, value) and self._listlen_error(value, definition) == ''
         return False
+
+    def _listlen_error(self, value, definition) -> str:
+        """
+        Describe a wrong number of list elements, for use in log messages
+
+        :param value: value to be checked, any other value than a list counts as list with one element
+        :param definition: definition dict of parameter/attribute
+
+        :return: description with leading blank, empty string if the length is ok or the definition does not fix it
+        """
+        if definition is None or definition.get('type') != 'list':
+            return ''
+        expected = definition.get('listlen', 0)
+        actual = len(value) if isinstance(value, list) else 1
+        if expected in (0, actual):
+            return ''
+        return f' (list has {actual} elements instead of {expected})'
 
     def _expand_listvalues(self, value, definition):
         """
@@ -955,18 +972,6 @@ class Metadata:
                                 result = valid_max
                             else:
                                 result = valid_max
-            elif definition.get('type', 'foo') in ['list']:
-                if definition['listlen'] > 0:
-                    if definition['listlen'] != len(value):
-                        logger.warning(
-                            self._log_premsg
-                            + "Invalid value '{}' in plugin configuration file for parameter '{}' -> length of list is not {}".format(
-                                value, param, self.parameters[param]['listlen']
-                            )
-                        )
-                        while len(value) < definition['listlen']:
-                            value.append('')
-                        result = value
             elif definition.get('type', 'foo') in ['dict']:
                 # No real testing for dicts
                 result = value
@@ -1219,15 +1224,18 @@ class Metadata:
                         value = self._get_default_if_none(typ)
                     value = self._expand_listvalues(value, self.parameters[definition])
                     ###ms
-                    if not self._test_value(value, self.parameters[definition]):
+                    if value != self._get_default_if_none(typ) and not self._test_value(
+                        value, self.parameters[definition]
+                    ):
                         # Für non-default Prüfung nur Warning
                         logger.error(
                             self._log_premsg
-                            + "Invalid data for type '{}' in metadata file '{}': default '{}' for parameter '{}' -> using '{}' instead".format(
+                            + "Invalid data for type '{}' in metadata file '{}': default '{}' for parameter '{}'{} -> using '{}' instead".format(
                                 definitions[definition].get('type'),
                                 self.relative_filename,
                                 value,
                                 definition,
+                                self._listlen_error(value, self.parameters[definition]),
                                 self._get_default_if_none(typ),
                             )
                         )
@@ -1353,8 +1361,10 @@ class Metadata:
                             if bool(self.parameters[param].get('mandatory', False)) is True:
                                 logger.error(
                                     self._log_premsg
-                                    + "'{}' is mandatory, but no valid value was found in /etc/{}".format(
-                                        param, self._addon_type + YAML_FILE
+                                    + "'{}' is mandatory, but no valid value was found in /etc/{}{}".format(
+                                        param,
+                                        self._addon_type + YAML_FILE,
+                                        self._listlen_error(value, self.parameters[param]),
                                     )
                                 )
                                 allparams_ok = False
@@ -1363,11 +1373,12 @@ class Metadata:
                                 hide_params[param] = Utils.to_bool(self.parameters[param].get('hide'), default=False)
                                 logger.error(
                                     self._log_premsg
-                                    + "Found invalid value '{}' for parameter '{}' (type {}) in /etc/{}, using default value '{}' instead".format(
+                                    + "Found invalid value '{}' for parameter '{}' (type {}) in /etc/{}{}, using default value '{}' instead".format(
                                         value,
                                         param,
                                         self.parameters[param]['type'],
                                         self._addon_type + YAML_FILE,
+                                        self._listlen_error(value, self.parameters[param]),
                                         str(addon_params[param]),
                                     )
                                 )
@@ -1430,8 +1441,14 @@ class Metadata:
             if default_value is not None:
                 additional_text = ", using default value '" + str(default_value) + "' instead"
             logger.warning(
-                "Item '{}', attribute '{}': value '{}' can not be converted to type '{}'{} {}".format(
-                    item.property.path, attribute, value, attr_type, additional_text, def_in
+                "Item '{}', attribute '{}': value '{}' can not be converted to type '{}'{}{} {}".format(
+                    item.property.path,
+                    attribute,
+                    value,
+                    attr_type,
+                    self._listlen_error(value, attr_definition),
+                    additional_text,
+                    def_in,
                 )
             )
             if default_value is None:
