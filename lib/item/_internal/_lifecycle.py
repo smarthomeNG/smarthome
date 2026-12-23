@@ -23,7 +23,7 @@
 Item lifecycle helpers extracted from lib/item/item.py. bind_to_plugins()
 passes an item to the plugins for parsing. remove() tears an
 item down: own scheduler jobs, an in-progress fade, its parent's child
-collection, any sh/items attribute binding, other items' trigger lists -
+collection, any sh/items attribute binding, other items' trigger lists and magic evals -
 then notifies every loaded plugin so each can release its own references.
 """
 
@@ -32,6 +32,7 @@ import logging
 from lib.constants import PLUGIN_PARSE_ITEM, PLUGIN_REMOVE_ITEM
 
 from ._autotimer import release_cycle_references
+from ._parsing import refresh_magic_eval
 
 logger = logging.getLogger('lib.item')
 
@@ -45,22 +46,35 @@ def bind_to_plugins(item):
     :param item: the item to bind to the plugins
     """
     for plugin in item.plugins.return_plugins():
-        if not hasattr(plugin, PLUGIN_PARSE_ITEM):
-            continue
+        bind_to_plugin(item, plugin)
+
+
+def bind_to_plugin(item, plugin, log=logger):
+    """
+    Call ``parse_item()`` of *plugin* for *item* and register the returned update trigger
+
+    A plugin without ``parse_item()`` is ignored, a failure is logged.
+
+    :param item: the item to bind to the plugin
+    :param plugin: the plugin instance
+    :param log: logger for a failure of the plugin
+    """
+    if not hasattr(plugin, PLUGIN_PARSE_ITEM):
+        return
+    try:
+        update = plugin.parse_item(item)
+    except Exception as e:
+        log.exception(
+            f"Item '{item.property.path}': plugin '{plugin.get_shortname()}' failed in parse_item() and does "
+            f'not use the item: {e.__class__.__name__}: {e}'
+        )
+        return
+    if update:
         try:
-            update = plugin.parse_item(item)
-        except Exception as e:
-            logger.exception(
-                f"Item '{item.property.path}': plugin '{plugin.get_shortname()}' failed in parse_item() and does "
-                f'not use the item: {e.__class__.__name__}: {e}'
-            )
-            continue
-        if update:
-            try:
-                plugin.add_item(item, updating=True)
-            except Exception:
-                pass
-            item.add_method_trigger(update)
+            plugin.add_item(item, updating=True)
+        except Exception:
+            pass
+        item.add_method_trigger(update)
 
 
 def _remove_scheduler_jobs(item):
@@ -162,13 +176,31 @@ def _detach_from_other_items_triggers(item):
             pass
 
 
+def _detach_from_magic_evals(item):
+    """
+    Rebuild the magic evals (``sum``, ``and``, ...) of the items triggered by *item* without it.
+
+    *item* must not be registered in ``Items`` any more, because the eval is built from all registered matches.
+
+    :param item: ``Item`` instance being removed.
+    """
+    from lib.item.items import Items
+
+    items_instance = Items.get_instance()
+    if items_instance is None:
+        return
+
+    for triggered in item._items_to_trigger:
+        refresh_magic_eval(triggered, items_instance)
+
+
 def remove(item):
     """
     Clean up *item* usage before deletion.
 
     Removes *item*'s own scheduler jobs, stops an in-progress fade, detaches
     it from its parent's child collection, from any sh/items attribute
-    binding, and from other items' trigger lists, then iterates over all
+    binding, and from other items' trigger lists and magic evals, then iterates over all
     loaded plugins and calls ``plugin.remove_item(item)`` on each one that
     implements the ``PLUGIN_REMOVE_ITEM`` interface. Plugins that do not
     implement the interface are collected and reported in a warning.
@@ -183,6 +215,7 @@ def remove(item):
     _detach_from_parent(item)
     _detach_sh_attribute(item)
     _detach_from_other_items_triggers(item)
+    _detach_from_magic_evals(item)
 
     incompatible = []
 

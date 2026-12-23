@@ -68,15 +68,7 @@ import lib.config
 import lib.translation as translation
 from lib.direct_reference import unmet_url_requirements
 from lib.model.smartplugin import SmartPlugin
-from lib.constants import (
-    KEY_CLASS_NAME,
-    KEY_CLASS_PATH,
-    KEY_DEFAULT_INSTANCE,
-    KEY_INSTANCE,
-    YAML_FILE,
-    DIR_PLUGINS,
-    PLUGIN_PARSE_ITEM,
-)
+from lib.constants import KEY_CLASS_NAME, KEY_CLASS_PATH, KEY_DEFAULT_INSTANCE, KEY_INSTANCE, YAML_FILE, DIR_PLUGINS
 from lib.metadata import Metadata
 
 logger = logging.getLogger(__name__)
@@ -670,24 +662,11 @@ class Plugins:
 
         :param plugin: the plugin instance to parse existing items for
         """
-        if not hasattr(plugin, PLUGIN_PARSE_ITEM):
-            return
+        # lib.item imports this module
+        from lib.item._internal._lifecycle import bind_to_plugin
 
         for item in self._sh.items.return_items():
-            try:
-                update = plugin.parse_item(item)
-            except Exception as e:
-                logger.exception(
-                    f"Plugin '{plugin.get_shortname()}' failed in parse_item() for item '{item.property.path}' and "
-                    f'does not use the item: {e.__class__.__name__}: {e}'
-                )
-                continue
-            if update:
-                try:
-                    plugin.add_item(item, updating=True)
-                except Exception:
-                    pass
-                item.add_method_trigger(update)
+            bind_to_plugin(item, plugin, log=logger)
 
     def _discard_plugin(self, plugin: SmartPlugin) -> None:
         """

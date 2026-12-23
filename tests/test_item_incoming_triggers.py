@@ -154,6 +154,51 @@ class TestEvalTriggerPatterns(_Base):
         self.assertEqual(['items.sum'], self.change_triggers)
 
 
+class TestRemovedTriggerItem(_Base):
+    """A removed item no longer takes part in the magic evals that combined it with others."""
+
+    def _load_group(self, keyword):
+        self.load(
+            'a:\n    type: foo\n'
+            + ''.join(f'    {name}:\n        type: num\n' for name in ('x', 'y', 'z'))
+            + f'result:\n    type: num\n    eval: {keyword}\n    eval_trigger: a.*\n'
+        )
+        for name, value in (('x', 1), ('y', 2), ('z', 6)):
+            self.items.return_item(f'a.{name}')(value)
+        return self.items.return_item('result')
+
+    def test_magic_evals_are_built_from_the_remaining_items(self):
+        for keyword, expected in (('sum', 5), ('avg', 2.5), ('max', 3), ('min', 2)):
+            with self.subTest(keyword=keyword):
+                _reset()
+                self.setUp()
+                result = self._load_group(keyword)
+
+                self.items.remove_item(self.items.return_item('a.z'), persist=False)
+                self.items.return_item('a.x')(3)
+
+                self.assertEqual(expected, result())
+
+    def test_item_created_again_takes_part_again(self):
+        result = self._load_group('sum')
+        self.items.remove_item(self.items.return_item('a'), persist=False, recursive=True)
+
+        self.create('a.x', type='num')(4)
+
+        self.assertEqual(4, result())
+
+    def test_other_evals_are_not_changed(self):
+        self.load(
+            'a:\n    type: num\nb:\n    type: num\n'
+            'out:\n    type: num\n    eval: sh.b() * 2\n    eval_trigger:\n        - a\n        - b\n'
+        )
+        self.items.remove_item(self.items.return_item('a'), persist=False)
+
+        self.items.return_item('b')(4)
+
+        self.assertEqual(8, self.items.return_item('out')())
+
+
 class TestHysteresisInput(_Base):
     def test_hysteresis_input_created_later_drives_the_output(self):
         self.load(
