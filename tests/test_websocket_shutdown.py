@@ -32,6 +32,7 @@ import tests.common as common
 
 common.register_shng_log_levels()
 
+from lib.trustednames import TrustedNames
 from modules.websocket import Websocket
 
 
@@ -74,6 +75,7 @@ def _make_module(port, protocol):
     module.ssl_context = None
     module.loop = None
     module._servers = []
+    module._trusted_names = TrustedNames(module.logger, [])
     module.protocols = {'/test': {'id': 'test', 'name': 'test', 'protocol': protocol}}
     return module
 

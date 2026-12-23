@@ -31,6 +31,7 @@ from lib.utils import Utils
 from lib.model.module import Module
 from lib.module import Modules
 from lib.shtime import Shtime
+from lib.trustednames import TrustedNames
 
 from .pullimpact import PendingReloads
 from .rest import RESTResource
@@ -126,6 +127,7 @@ class Admin(Module):
             self._init_complete = False
             return
 
+        self._trusted_names = TrustedNames(self.logger)
         self.websocket_host = None
         self.websocket_port = '2424'
 
@@ -225,24 +227,6 @@ class Admin(Module):
                 'error_page.404': self._spa_index,
             }
         }
-        # API config (special: request.dispatch)
-        config_api = {
-            '/': {
-                'tools.chaching.on': False,
-                'tools.caching.force': False,
-                'tools.caching.delay': 6,
-                'tools.expires.on': True,
-                'tools.expires.secs': 6,
-                'request.dispatch': cherrypy.dispatch.MethodDispatcher(),
-                'error_page.404': self._error_page_json,
-                'error_page.400': self._error_page_json,
-                'error_page.401': self._error_page_json,
-                'error_page.405': self._error_page_json,
-                'error_page.409': self._error_page_json,
-                'error_page.411': self._error_page_json,
-                'error_page.500': self._error_page_json,
-            }
-        }
 
         # Register the web interface as a cherrypy app
         self.mod_http.register_webif(
@@ -261,7 +245,7 @@ class Admin(Module):
         self.mod_http.register_webif(
             WebApi(self.webif_dir, self, self.shng_url_root, self.api_url_root),
             'api',
-            config_api,
+            self._api_config(),
             'api',
             '',
             description='API der Administrationsoberfläche für SmartHomeNG',
@@ -291,6 +275,39 @@ class Admin(Module):
                 'tools.staticdir.dir': help_dir,
                 'tools.staticdir.index': 'index.html',
             }
+
+    def _api_config(self):
+        """
+        Return the cherrypy configuration of the REST API
+
+        :rtype: dict
+        """
+        return {
+            '/': {
+                'tools.chaching.on': False,
+                'tools.caching.force': False,
+                'tools.caching.delay': 6,
+                'tools.expires.on': True,
+                'tools.expires.secs': 6,
+                'hooks.on_start_resource': self._report_untrusted_host,
+                'request.dispatch': cherrypy.dispatch.MethodDispatcher(),
+                'error_page.404': self._error_page_json,
+                'error_page.400': self._error_page_json,
+                'error_page.401': self._error_page_json,
+                'error_page.405': self._error_page_json,
+                'error_page.409': self._error_page_json,
+                'error_page.411': self._error_page_json,
+                'error_page.500': self._error_page_json,
+            }
+        }
+
+    def _report_untrusted_host(self):
+        """
+        Log an API request that may have been sent by a foreign website; the request is not affected
+        """
+        host = cherrypy.request.headers.get('Host')
+        if not self._trusted_names.trusts_host(host):
+            self._trusted_names.report(host, f'Admin API request from {cherrypy.request.remote.ip}')
 
     def stop(self):
         """ """

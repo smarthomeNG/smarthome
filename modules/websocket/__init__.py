@@ -37,6 +37,7 @@ from websockets.exceptions import ConnectionClosed
 from lib.model.module import Module
 
 from lib.shtime import Shtime
+from lib.trustednames import TrustedNames
 from lib.utils import Utils
 
 
@@ -100,6 +101,7 @@ class Websocket(Module):
 
         self.loop = None  # Var to hold the event loop for asyncio
         self._servers = []  # websockets servers started on the loop
+        self._trusted_names = TrustedNames(self.logger)
 
         self.initialize_payload_protocols()
         return
@@ -356,6 +358,7 @@ class Websocket(Module):
         #        if path == '/sync' and not sync_enabled:
         #            return
 
+        self._report_untrusted_origin(websocket)
         await self.register(websocket)
         try:
             # Determine payload protocol and start it if found and enabled
@@ -377,6 +380,16 @@ class Websocket(Module):
         finally:
             await self.unregister(websocket)
         return
+
+    def _report_untrusted_origin(self, websocket):
+        """
+        Log a connection that may have been opened by a foreign website; the connection is not affected
+        """
+        headers = websocket.request_headers
+        host = next(iter(headers.get_all('Host')), None)
+        for origin in headers.get_all('Origin'):
+            if not self._trusted_names.trusts_origin(origin, host):
+                self._trusted_names.report(origin, f'Websocket connection from {self.client_address(websocket)}')
 
     async def register(self, websocket):
         """
