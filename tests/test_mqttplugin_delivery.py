@@ -21,7 +21,7 @@ import tests.common as common
 
 common.register_shng_log_levels()
 
-from tests.mqtt_harness import Message, make_mqtt_module
+from tests.mqtt_harness import Message, broker_topics, make_mqtt_module
 
 
 class _RecordingItem:
@@ -91,6 +91,208 @@ class TestSeveralItemsOnOneTopic(unittest.TestCase):
 
         self.assertEqual(active.writes, [True])
         self.assertEqual(mode.writes, ['on'])
+
+
+class TestSeveralPluginInstances(unittest.TestCase):
+    """Instances of one plugin class subscribe independently of each other."""
+
+    TOPIC = 'device/state'
+
+    def setUp(self):
+        self.module = make_mqtt_module()
+        self.first = _RecordingItem('dev.first', 'num')
+        self.second = _RecordingItem('dev.second', 'num')
+        self.plugins = [_make_plugin(self.module), _make_plugin(self.module)]
+        for plugin, item in zip(self.plugins, (self.first, self.second)):
+            plugin._set_shortname('mqtt')
+            plugin.add_subscription(self.TOPIC, item.type(), None, item)
+            plugin.start_subscriptions()
+
+    def _deliver(self, payload):
+        self.module._on_mqtt_message(None, None, Message(self.TOPIC, payload))
+
+    def test_each_instance_gets_the_message(self):
+        self._deliver(b'1')
+
+        self.assertEqual(self.first.writes, ['1'])
+        self.assertEqual(self.second.writes, ['1'])
+
+    def test_stopping_one_instance_leaves_the_other_subscribed(self):
+        self.plugins[1].stop_subscriptions()
+
+        self._deliver(b'1')
+
+        self.assertEqual(self.first.writes, ['1'])
+        self.assertEqual(self.second.writes, [])
+        self.assertIn(self.TOPIC, broker_topics(self.module))
+
+    def test_topic_is_unsubscribed_when_the_last_instance_stops(self):
+        for plugin in self.plugins:
+            plugin.stop_subscriptions()
+
+        self.assertNotIn(self.TOPIC, broker_topics(self.module))
+
+
+class TestRepeatedSubscription(unittest.TestCase):
+    TOPIC = 'device/state'
+
+    def test_subscribing_an_item_again_replaces_its_subscription(self):
+        module = make_mqtt_module()
+        plugin = _make_plugin(module)
+        item = _RecordingItem('dev.temperature', 'num')
+        plugin.start_subscriptions()
+        plugin.add_subscription(self.TOPIC, 'num', None, item)
+        plugin.add_subscription(self.TOPIC, 'num', None, item)
+
+        module._on_mqtt_message(None, None, Message(self.TOPIC, b'1'))
+        plugin.stop_subscriptions()
+        module._on_mqtt_message(None, None, Message(self.TOPIC, b'2'))
+
+        self.assertEqual(item.writes, ['1'])
+
+
+class TestRemovedItem(unittest.TestCase):
+    TOPIC = 'device/state'
+
+    def setUp(self):
+        self.module = make_mqtt_module()
+        self.plugin = _make_plugin(self.module)
+        self.plugin._set_shortname('mqtt')
+        self.removed = _RecordingItem('dev.removed', 'num')
+        self.kept = _RecordingItem('dev.kept', 'num')
+
+    def _subscribe(self, *items):
+        for item in items:
+            self.plugin.add_subscription(self.TOPIC, item.type(), None, item)
+
+    def _deliver(self, payload=b'1'):
+        self.module._on_mqtt_message(None, None, Message(self.TOPIC, payload))
+
+    def test_removed_item_gets_nothing_and_the_topic_is_unsubscribed(self):
+        self._subscribe(self.removed)
+        self.plugin.start_subscriptions()
+
+        self.assertTrue(self.plugin.remove_item(self.removed))
+        self._deliver()
+
+        self.assertEqual(self.removed.writes, [])
+        self.assertNotIn(self.TOPIC, broker_topics(self.module))
+
+    def test_item_registered_for_updates_is_removed_too(self):
+        self._subscribe(self.removed)
+        self.plugin.add_item(self.removed, updating=True)
+        self.plugin.start_subscriptions()
+
+        self.plugin.remove_item(self.removed)
+        self._deliver()
+
+        self.assertEqual(self.removed.writes, [])
+
+    def test_topic_stays_subscribed_for_another_item(self):
+        self._subscribe(self.removed, self.kept)
+        self.plugin.start_subscriptions()
+
+        self.plugin.remove_item(self.removed)
+        self._deliver()
+
+        self.assertEqual(self.removed.writes, [])
+        self.assertEqual(self.kept.writes, ['1'])
+        self.assertIn(self.TOPIC, broker_topics(self.module))
+
+    def test_topic_stays_subscribed_for_another_subscriber(self):
+        self._subscribe(self.removed)
+        received = []
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=lambda topic, payload, *args: received.append(payload))
+        self.plugin.start_subscriptions()
+
+        self.plugin.remove_item(self.removed)
+        self._deliver()
+
+        self.assertEqual(received, ['1'])
+        self.assertIn(self.TOPIC, broker_topics(self.module))
+
+    def test_item_removed_before_the_start_is_not_subscribed(self):
+        self._subscribe(self.removed)
+
+        self.plugin.remove_item(self.removed)
+        self.plugin.start_subscriptions()
+
+        self.assertNotIn(self.TOPIC, broker_topics(self.module))
+
+    def test_removed_item_leaves_the_web_interface_values(self):
+        self._subscribe(self.removed)
+        self.plugin.start_subscriptions()
+        self._deliver()
+
+        self.plugin.remove_item(self.removed)
+
+        self.assertNotIn('dev.removed', self.plugin._item_values)
+
+    def test_renamed_item_keeps_its_subscription_apart_from_its_old_path(self):
+        self._subscribe(self.removed)
+        self.plugin.start_subscriptions()
+        self.removed.property.path = 'dev.renamed'
+        self.plugin.rename_item(self.removed, 'dev.removed', 'dev.renamed')
+        successor = _RecordingItem('dev.removed', 'num')
+        self._subscribe(successor)
+
+        self._deliver(b'1')
+        self.plugin.remove_item(self.removed)
+        self._deliver(b'2')
+
+        self.assertEqual(self.removed.writes, ['1'])
+        self.assertEqual(successor.writes, ['1', '2'])
+
+    def test_item_removed_while_a_message_is_delivered(self):
+        def remove(*args):
+            self.plugin.remove_item(self.removed)
+
+        self.plugin.add_subscription(self.TOPIC, 'str', callback=remove)
+        self._subscribe(self.removed)
+        self.plugin.start_subscriptions()
+
+        self._deliver()
+        self._deliver()
+
+        self.assertLessEqual(len(self.removed.writes), 1)
+
+
+class TestFailingSubscriber(unittest.TestCase):
+    """An exception in one subscriber neither leaves the message handler nor affects other subscribers."""
+
+    TOPIC = 'device/state'
+
+    def _module(self, **callbacks):
+        module = make_mqtt_module()
+        module._subscribed_topics[self.TOPIC] = {
+            name: {'subscriber_type': 'plugin', 'callback': callback, 'payload_type': payload_type}
+            for name, (callback, payload_type) in callbacks.items()
+        }
+        return module
+
+    @staticmethod
+    def _raise(*args):
+        raise KeyError('missing')
+
+    def test_exception_is_logged_with_subscriber_and_topic(self):
+        module = self._module(broken=(self._raise, 'str'))
+
+        with self.assertLogs(module.logger, level='ERROR') as logs:
+            module._on_mqtt_message(None, None, Message(self.TOPIC, b'x'))
+
+        self.assertEqual(1, len(logs.output))
+        for text in ('broken', self.TOPIC, 'KeyError'):
+            self.assertIn(text, logs.output[0])
+
+    def test_other_subscribers_get_the_message(self):
+        received = []
+        module = self._module(
+            broken=(self._raise, 'str'), working=(lambda topic, payload, qos, retain: received.append(payload), 'str')
+        )
+
+        module._on_mqtt_message(None, None, Message(self.TOPIC, b'x'))
+
+        self.assertEqual(['x'], received)
 
 
 class TestDeliveryLoggingCost(unittest.TestCase):

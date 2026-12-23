@@ -27,6 +27,7 @@ from lib.shtime import Shtime
 from lib.translation import translate as lib_translate
 
 import functools
+import itertools
 import json
 import os
 
@@ -75,6 +76,9 @@ class MqttPlugin(SmartPlugin):
     # instead of sharing state.
     _item_values = {}  # dict of dicts
 
+    # the mqtt module identifies a subscriber by name, so the numbers are unique across all plugin instances
+    _subscription_numbers = itertools.count(1)
+
     # Initialization of SmartPlugin class called by super().__init__() from the plugin's __init__() method
     def __init__(self):
         """
@@ -83,6 +87,9 @@ class MqttPlugin(SmartPlugin):
         super().__init__()
 
         self._item_values = {}  # dict of dicts; instance-specific, see TODO/FIXME above the class attribute
+
+        self._subscribed_topics_lock = threading.Lock()
+        self._subscribed_topics = {}  # subscribed topics (a dict of dicts)
 
         # get instance of MQTT module
         try:
@@ -96,9 +103,6 @@ class MqttPlugin(SmartPlugin):
             self._init_complete = False
             return
 
-        self._subscribed_topics_lock = threading.Lock()
-        self._subscribed_topics = {}  # subscribed topics (a dict of dicts)
-        self._subscribe_current_number = 0  # current number of the subscription entry
         self._subscriptions_started = False
 
         # get broker configuration (for display in web interface)
@@ -151,18 +155,70 @@ class MqttPlugin(SmartPlugin):
                 for topic in self._subscribed_topics:
                     # stop subscription to all items for this topic
                     for item_path in self._subscribed_topics[topic]:
-                        current = str(self._subscribed_topics[topic][item_path]['current'])
                         if item_path == '*no_item*':
                             self.logger.info(f'Unsubscribing from topic {topic}')
                         else:
                             self.logger.info(f'Unsubscribing from topic {topic} for item {item_path}')
-                        self.mod_mqtt.unsubscribe_topic(self.get_shortname() + '-' + current, topic)
+                        self.mod_mqtt.unsubscribe_topic(self._subscriber_name(topic, item_path), topic)
             self._subscriptions_started = False
         return
 
+    def _subscriber_name(self, topic: str, item_path: str) -> str:
+        """
+        Return the name under which a subscription is registered in the mqtt module
+
+        :param topic:     subscribed topic
+        :param item_path: key of the subscription for this topic
+        :return:          name, unique across all plugin instances
+        """
+        return f'{self.get_shortname()}-{self._subscribed_topics[topic][item_path]["current"]}'
+
+    def remove_item(self, item) -> bool:
+        """
+        Remove an item and its subscriptions
+
+        A topic is unsubscribed at the broker when no other subscription uses it.
+
+        :param item: item to remove
+        :return:     True, if the plugin had stored anything for the item
+        """
+        unsubscribe = []
+        with self._subscribed_topics_lock:
+            for topic, subscriptions in list(self._subscribed_topics.items()):
+                for item_path, subscription in list(subscriptions.items()):
+                    if subscription['item'] is item:
+                        unsubscribe.append((self._subscriber_name(topic, item_path), topic))
+                        del subscriptions[item_path]
+                if not subscriptions:
+                    del self._subscribed_topics[topic]
+        if self.mod_mqtt:
+            for subscriber, topic in unsubscribe:
+                self.mod_mqtt.unsubscribe_topic(subscriber, topic)
+        self._item_values.pop(item.property.path, None)
+
+        # items without an update trigger are unknown to SmartPlugin
+        removed = super().remove_item(item)
+        return removed or bool(unsubscribe)
+
+    def rename_item(self, item, old_path: str, new_path: str) -> bool:
+        """
+        Move the data of a renamed item to its new path
+
+        :param item:     the renamed item
+        :param old_path: path before the rename
+        :param new_path: path after the rename
+        :return:         True
+        """
+        with self._subscribed_topics_lock:
+            for subscriptions in self._subscribed_topics.values():
+                if old_path in subscriptions:
+                    subscriptions[new_path] = subscriptions.pop(old_path)
+        if old_path in self._item_values:
+            self._item_values[new_path] = self._item_values.pop(old_path)
+        return super().rename_item(item, old_path, new_path)
+
     def _start_subscription(self, topic, item_path):
 
-        current = str(self._subscribed_topics[topic][item_path]['current'])
         qos = self._subscribed_topics[topic][item_path].get('qos', None)
         payload_type = self._subscribed_topics[topic][item_path].get('payload_type', None)
         callback = self._subscribed_topics[topic][item_path].get('callback', None)
@@ -172,7 +228,7 @@ class MqttPlugin(SmartPlugin):
         else:
             self.logger.info(f"Subscribing to topic {topic}, payload_type '{payload_type}' - for item '{item_path}'")
         self.mod_mqtt.subscribe_topic(
-            self.get_shortname() + '-' + current,
+            self._subscriber_name(topic, item_path),
             topic,
             callback=callback,
             qos=qos,
@@ -215,9 +271,11 @@ class MqttPlugin(SmartPlugin):
                 item_path = '*no_item*'
             else:
                 item_path = item.property.path
+            # an item's repeated subscription keeps its number, so the mqtt module replaces the earlier one
+            previous = self._subscribed_topics[topic].get(item_path) if item is not None else None
+            current = previous['current'] if previous else next(self._subscription_numbers)
             self._subscribed_topics[topic][item_path] = {}
-            self._subscribe_current_number += 1
-            self._subscribed_topics[topic][item_path]['current'] = self._subscribe_current_number
+            self._subscribed_topics[topic][item_path]['current'] = current
             self._subscribed_topics[topic][item_path]['item'] = item
             self._subscribed_topics[topic][item_path]['qos'] = None
             self._subscribed_topics[topic][item_path]['payload_type'] = payload_type
@@ -313,8 +371,8 @@ class MqttPlugin(SmartPlugin):
         # get item for topic
         if self._subscribed_topics.get(topic, None):
             # at least 1 item has subscribed to this topic
-            for item_path in self._subscribed_topics[topic]:
-                item = self._subscribed_topics[topic][item_path].get('item', None)
+            for subscription in list(self._subscribed_topics[topic].values()):
+                item = subscription.get('item', None)
                 if item is not None:
                     self._on_mqtt_item_message(item, topic, payload, qos, retain)
         else:

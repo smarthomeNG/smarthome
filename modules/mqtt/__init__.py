@@ -31,9 +31,7 @@ import json
 
 # import os
 import platform
-import socket  # for gethostbyname
 import inspect
-import datetime
 
 from importlib.metadata import version
 
@@ -42,18 +40,16 @@ import paho.mqtt.client as mqtt
 from lib.model.module import Module
 from lib.shtime import Shtime
 from lib.utils import Utils
-from lib.scheduler import Scheduler
 
 
 class Mqtt(Module):
-    version = '1.8.1'
+    version = '1.8.2'
     longname = 'MQTT module for SmartHomeNG'
 
     __plugif_CallbackTopics = {}  # for plugin interface
     __plugif_Sub = None
 
-    scheduler = None
-
+    _parameters: dict  # set by lib.module before __init__() is called
     _broker_version = '?'
     _broker = {}
 
@@ -100,15 +96,12 @@ class Mqtt(Module):
             self._init_complete = False
             return
 
-        # resolve broker name, is no ip address is specified
-        try:
-            self.broker_ip = socket.gethostbyname(self.broker_hostname)
-        except Exception as e:
-            self.logger.error("Error resolving '{}': {}".format(self.broker_hostname, e))
-            self._init_complete = False
-            return
-        if self.broker_ip == self.broker_hostname:
+        # broker_ip of a broker given by name is known once the connection is established
+        if Utils.is_ip(self.broker_hostname):
+            self.broker_ip = self.broker_hostname
             self.broker_hostname = ''
+        else:
+            self.broker_ip = ''
 
         # handle last_will and birth topic configuration
         if (self.last_will_topic != '') and (self.last_will_topic[-1] == '/'):
@@ -175,10 +168,8 @@ class Mqtt(Module):
         # if self.at_instance_name != '':
         #     self.at_instance_name = '@' + self.at_instance_name
 
-        self.scheduler = Scheduler.get_instance()
-
-        self._network_connected_to_broker = False
         self._connected = False
+        self._connect_failed = False
         self._got_disconnected = False
         self._connect_result = ''
 
@@ -196,8 +187,6 @@ class Mqtt(Module):
         self._connect_to_broker()
 
         # self.alive = True
-        if (self.birth_topic != '') and (self.birth_payload != ''):
-            self._client.publish(self.birth_topic, self.birth_payload, self.qos, retain=True)
         self._client.loop_start()
         self.logger.debug('MQTT client loop started')
         # set the name of the paho thread for this plugin instance
@@ -215,8 +204,6 @@ class Mqtt(Module):
         #        self.logger.debug("Module '{}': Shutting down".format(self.shortname))
         self.logger.dbghigh(self.translate("Methode '{method}' aufgerufen", {'method': 'stop()'}))
 
-        self._client.loop_stop()
-        self.logger.debug('MQTT client loop stopped')
         self._disconnect_from_broker()
         # self.alive = False
 
@@ -226,12 +213,15 @@ class Mqtt(Module):
 
     def _connect_to_broker(self):
         """
-        Establish connection to MQTT broker
+        Set up the client and request the connection to the MQTT broker
+
+        The connection is established by paho's network thread, which resolves the broker name on every attempt
+        and retries until the broker is reached.
         """
         clientname = platform.uname()[1] + '.' + self.broker_client
         self.logger.info(
             "Connecting to broker '{}:{}'. Starting mqtt client '{}'".format(
-                self.broker_ip, self.broker_port, clientname
+                self.broker_hostname or self.broker_ip, self.broker_port, clientname
             )
         )
         if self.paho_ver <= 1:
@@ -257,52 +247,29 @@ class Mqtt(Module):
             self._client.username_pw_set(self.username, self.password)
             self.logger.debug("- Using broker login information user '{}' and password".format(self.username))
         self._client.on_connect = self._on_connect
+        self._client.on_connect_fail = self._on_connect_fail
         self._client.on_disconnect = self._on_disconnect
         self._client.on_log = self._on_mqtt_log
         self._client.on_message = self._on_mqtt_message
 
-        self._network_connected_to_broker = False
-        if not self._network_connect_to_broker(from_init=True):
-            self.logger.warning(
-                'MQTT broker can not be reached. No messages are sent/received until the broker can be reached'
-            )
-        return
+        self._client.reconnect_delay_set(min_delay=1, max_delay=10)
+        self._client.connect_async(self.broker_hostname or self.broker_ip, self.broker_port, 60)
 
-    def _network_connect_to_broker(self, from_init=False):
+    def _on_connect_fail(self, client, userdata):
         """
-        Esteblish network connect to broker
-
-        :return: success
+        Callback function called, if the broker can not be reached
         """
-        try:
-            self._client.connect(self.broker_ip, self.broker_port, 60)
-            self.logger.debug('- Sending connect request to broker')
-        except Exception as e:
-            if from_init:
-                self.logger.error('Connection error: {0}'.format(e))
-
-            # schedule a task that is run once to try to connecg
-            next = self.shtime.now() + datetime.timedelta(seconds=10)
-            self.scheduler.add('module.mqtt: connect to broker', self._network_connect_to_broker, next=next)
-            return False
-
-        if not from_init:
-            self.logger.warning('MQTT broker has been reached. Connection is starting')
-        self._network_connected_to_broker = True
-
-        return True
+        log = self.logger.debug if self._connect_failed else self.logger.warning
+        log('MQTT broker can not be reached. No messages are sent/received until the broker can be reached')
+        self._connect_failed = True
 
     def _disconnect_from_broker(self):
         """
         Stop all communication with MQTT broker
+
+        Subscriptions are not removed one by one: the client uses a clean session, so the broker drops them
+        with the connection.
         """
-        self._unsubscribe_broker_infos()
-
-        for topic in self._subscribed_topics:
-            item = self._subscribed_topics[topic]
-            self.logger.debug("Unsubscribing topic '{}' for item '{}'".format(str(topic), str(item.property.path)))
-            self._client.unsubscribe(topic)
-
         self.logger.info(
             "Stopping mqtt client '{}'. Disconnecting from broker.".format(self._client._client_id.decode('utf-8'))
         )
@@ -317,9 +284,10 @@ class Mqtt(Module):
                     )
                 )
 
-        self._client.loop_stop()
         self._connected = False
         self._client.disconnect()
+        self._client.loop_stop()
+        self.logger.debug('MQTT client loop stopped')
 
     def _log_brokerinfo(self, payload):
         """
@@ -526,6 +494,15 @@ class Mqtt(Module):
 
         return
 
+    def _topics(self) -> list[str]:
+        """
+        Return a snapshot of the subscribed topics
+
+        :return: subscribed topics
+        """
+        with self._subscribed_topics_lock:
+            return list(self._subscribed_topics)
+
     def _trigger_logic(self, subscription_dict, topic, payload):
         """
         This method is called by on_mqtt_message to trigger the right logic
@@ -599,6 +576,8 @@ class Mqtt(Module):
         """
         Callback function to handle received messages for items and logics
 
+        An exception raised by a subscriber is logged; the remaining subscribers still get the message.
+
         :param client:    the client instance for this callback
         :param userdata:  the private user data as set in Client() or userdata_set()
         :param message:   an instance of MQTTMessage.
@@ -612,8 +591,7 @@ class Mqtt(Module):
             message.retain,
         )
 
-        with self._subscribed_topics_lock:
-            subscibed_topics = list(self._subscribed_topics.keys())
+        subscibed_topics = self._topics()
 
         # look for subscriptions to the received topic
         subscription_found = False
@@ -636,25 +614,20 @@ class Mqtt(Module):
                         topics_equal = True
 
             if (topic == message.topic) or topics_equal:
-                topic_dict = self._subscribed_topics[topic]
+                # a subscriber can be removed while the message is delivered
+                with self._subscribed_topics_lock:
+                    subscriptions = list(self._subscribed_topics.get(topic, {}).items())
 
-                for subscription in list(topic_dict):
-                    self.logger.debug("_on_mqtt_message: subscription '%s': %s", subscription, topic_dict[subscription])
-                    subscriber_type = topic_dict[subscription].get('subscriber_type', None)
+                for subscription, definition in subscriptions:
+                    self.logger.debug("_on_mqtt_message: subscription '%s': %s", subscription, definition)
+                    subscriber_type = definition.get('subscriber_type', None)
                     try:
                         if subscriber_type == 'plugin':
                             subscription_found = self._callback_to_plugin(
-                                subscription,
-                                topic_dict[subscription],
-                                message.topic,
-                                message.payload,
-                                message.qos,
-                                message.retain,
+                                subscription, definition, message.topic, message.payload, message.qos, message.retain
                             )
                         elif subscriber_type == 'logic':
-                            subscription_found = self._trigger_logic(
-                                topic_dict[subscription], message.topic, message.payload
-                            )
+                            subscription_found = self._trigger_logic(definition, message.topic, message.payload)
                         else:
                             self.logger.error(
                                 "_on_mqtt_message: received topic for unknown subscriber_type '{}'".format(
@@ -666,6 +639,12 @@ class Mqtt(Module):
                             f"_on_mqtt_message: received ill-formed message with topic '{message.topic}', payload '{message.payload}', discarding"
                         )
                         return
+                    except Exception as e:
+                        # paho ends its network thread on an exception leaving this callback
+                        subscription_found = True
+                        self.logger.exception(
+                            f"_on_mqtt_message: {subscriber_type} '{subscription}' failed to process topic '{message.topic}': {e.__class__.__name__}: {e}"
+                        )
 
         if not subscription_found:
             if not self._handle_broker_infos(message):
@@ -760,31 +739,11 @@ class Mqtt(Module):
         self.logger.debug("_handle_broker_infos: $SYS/broker info = '{}'".format(self._broker))
         return True
 
-    def _unsubscribe_broker_infos(self):
-        """
-        Unsubscribe from broker's infos
-
-        This method is called from DisconnectFromBroker
-        """
-        self._client.unsubscribe('$SYS/broker/version')
-        self._client.unsubscribe('$SYS/broker/clients/active')
-        self._client.unsubscribe('$SYS/broker/subscriptions/count')
-        self._client.unsubscribe('$SYS/broker/messages/stored')
-
-        if self.broker_monitoring:
-            self._client.unsubscribe('$SYS/broker/uptime')
-            self._client.unsubscribe('$SYS/broker/retained messages/count')
-            self._client.unsubscribe('$SYS/broker/load/messages/received/1min')
-            self._client.unsubscribe('$SYS/broker/load/messages/received/5min')
-            self._client.unsubscribe('$SYS/broker/load/messages/received/15min')
-            self._client.unsubscribe('$SYS/broker/load/messages/sent/1min')
-            self._client.unsubscribe('$SYS/broker/load/messages/sent/5min')
-            self._client.unsubscribe('$SYS/broker/load/messages/sent/15min')
-        return
-
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         """
         Callback function called on connect
+
+        An exception leaving this callback ends paho's network thread.
         """
         if reason_code == 0:
             if self._got_disconnected:
@@ -793,15 +752,28 @@ class Mqtt(Module):
             else:
                 self.logger.info(f"Connection returned result '{str(reason_code)}' (userdata={userdata})")
             self._connected = True
+            if self._connect_failed:
+                self.logger.warning('MQTT broker has been reached')
+                self._connect_failed = False
+            self._update_broker_ip(client)
+
+            # sent on every connect: the broker publishes the last will when a connection is lost
+            if (self.birth_topic != '') and (self.birth_payload != ''):
+                try:
+                    client.publish(self.birth_topic, self.birth_payload, self.qos, retain=True)
+                except ValueError as e:
+                    self.logger.error(f"Unable to publish the birth message to topic '{self.birth_topic}': {e}")
 
             self._subscribe_broker_infos()
 
             # subscribe to topics to listen for items
-            for topic in self._subscribed_topics:
-                item = self._subscribed_topics[topic]
-                self._client.subscribe(topic, qos=self._get_qos_forTopic(topic, item))
+            for topic in self._topics():
+                try:
+                    self._client.subscribe(topic, qos=self._get_qos_forTopic(topic, None))
+                except ValueError as e:
+                    self.logger.error(f"Unable to subscribe to topic '{topic}': {e}")
 
-            self.logger.info(f'self._subscribed_topics = {self._subscribed_topics}')
+            self.logger.info(f'subscribed topics: {self._topics()}')
 
             return
 
@@ -811,6 +783,20 @@ class Mqtt(Module):
             self._disconnect_from_broker()
         else:
             self.logger.warning(msg)
+
+    def _update_broker_ip(self, client):
+        """
+        Read the address of a broker given by name from the connection, keeping the previous one if it can't be read
+
+        :param client: connected paho client
+        """
+        sock = client.socket()
+        if not self.broker_hostname or sock is None:
+            return
+        try:
+            self.broker_ip = sock.getpeername()[0]
+        except OSError as e:  # the broker has already reset the connection
+            self.logger.debug(f'Unable to read the address of the broker: {e}')
 
     def _on_disconnect(self, client, userdata, reason_code, properties=None):
         """
