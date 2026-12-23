@@ -67,7 +67,7 @@ class CherryPyFilter(logging.Filter):
 
 
 class Http(Module):
-    version = '1.8.0'
+    version = '1.8.1'
     _shortname = ''
     _longname = 'CherryPy http module for SmartHomeNG'
 
@@ -538,6 +538,21 @@ class Http(Module):
             'groups': ['admin'],
         }
         return self._user_dict
+
+    def set_login(self, user: str, hashed_password: str) -> None:
+        """
+        Replace the login of the web interfaces in the running module; the configuration file is not changed.
+
+        Web interfaces mounted without basic auth, because no password was set at startup, stay unprotected
+        until a restart.
+
+        :param user: user name
+        :param hashed_password: password hash, empty if no login is needed
+        """
+        self._user = user
+        self._hashed_password = hashed_password
+        self._user_dict = {}
+        self.get_user_dict()
 
     def validate_password(self, realm, username, password):
         """

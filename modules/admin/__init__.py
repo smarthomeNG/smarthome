@@ -24,6 +24,7 @@ import json
 import os
 import logging
 import secrets
+import tempfile
 import cherrypy
 
 from lib.utils import Utils
@@ -62,7 +63,7 @@ suburl = 'admin'
 
 
 class Admin(Module):
-    version = '2.1.1'
+    version = '2.1.2'
     longname = 'Admin module for SmartHomeNG'
     _port = 0
 
@@ -86,9 +87,7 @@ class Admin(Module):
         self.pending_plugin_reloads = PendingReloads()
 
         # for authentication
-        self.jwt_secret = self._load_or_create_jwt_secret()
-        # most controllers verify against this class default instead of an instance copy
-        RESTResource.jwt_secret = self.jwt_secret
+        self.activate_jwt_secret(self._load_or_create_jwt_secret())
 
         try:
             self.mod_http = Modules.get_instance().get_module(
@@ -143,7 +142,7 @@ class Admin(Module):
         self.url_root = self.shng_url_root + self.url_path
         self.api_url_root = self.shng_url_root + 'api'
 
-    def _load_or_create_jwt_secret(self):
+    def _load_or_create_jwt_secret(self) -> str:
         """
         Load this installation's JWT signing secret for the admin API, generating
         and persisting a new random one on first run.
@@ -155,10 +154,8 @@ class Admin(Module):
         posts or their own repos when asking for help.
 
         :return: secret to sign/verify admin API JWTs with
-        :rtype: str
         """
-        secret_dir = os.path.join(self._sh.get_vardir(), 'admin')
-        secret_file = os.path.join(secret_dir, 'jwt_secret')
+        secret_file = self._jwt_secret_file()
 
         try:
             with open(secret_file, 'r') as f:
@@ -172,15 +169,46 @@ class Admin(Module):
                 "Module '{}': Could not read jwt secret file '{}': {}".format(self._shortname, secret_file, e)
             )
 
+        return self.create_jwt_secret()
+
+    def _jwt_secret_file(self) -> str:
+        """Return the path of the file with the JWT signing secret."""
+        return os.path.join(self._sh.get_vardir(), 'admin', 'jwt_secret')
+
+    def create_jwt_secret(self) -> str:
+        """
+        Generate a new JWT signing secret and store it, readable by the owner only, for the next start.
+
+        The running module keeps using its current secret until activate_jwt_secret() is called.
+
+        :return: the new secret
+        :raises OSError: if the secret cannot be stored; the stored secret is unchanged then
+        """
+        secret_file = self._jwt_secret_file()
         secret = secrets.token_urlsafe(32)
-        os.makedirs(secret_dir, exist_ok=True)
-        fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            f.write(secret)
+        os.makedirs(os.path.dirname(secret_file), exist_ok=True)
+        fd, tmp_file = tempfile.mkstemp(dir=os.path.dirname(secret_file))
+        try:
+            with os.fdopen(fd, 'w') as f:
+                f.write(secret)
+            os.replace(tmp_file, secret_file)
+        except OSError:
+            os.unlink(tmp_file)
+            raise
         self.logger.notice(
             "Module '{}': Generated a new admin API jwt secret, stored in '{}'".format(self._shortname, secret_file)
         )
         return secret
+
+    def activate_jwt_secret(self, secret: str) -> None:
+        """
+        Sign and verify admin API JWTs with ``secret`` from now on; tokens signed with another secret become invalid.
+
+        :param secret: the new secret
+        """
+        self.jwt_secret = secret
+        # the controllers verify against this class attribute
+        RESTResource.jwt_secret = secret
 
     def start(self):
         """
@@ -508,7 +536,7 @@ class WebApi(RESTResource):
         self.logics = LogicsController(self.module)
         self.loggers = LoggersController(self.module)
         self.logs = LogsController(self.module)
-        self.plugin = PluginController(self.module, self.jwt_secret)
+        self.plugin = PluginController(self.module)
         self.plugins = PluginsController(self.module)
         self.plugins.api = PluginsAPIController(self.module)
         self.plugins.installed = PluginsInstalledController(self.module)

@@ -24,9 +24,10 @@ import os
 import logging
 import json
 import pathlib
+from typing import NamedTuple
+
 import cherrypy
 
-from lib.module import Modules
 import lib.shyaml as shyaml
 from lib.utils import Utils
 from lib.constants import DIR_ETC, DIR_MODULES, BASE_SH, BASE_HOLIDAY, BASE_MODULE
@@ -35,6 +36,13 @@ from .rest import ApiDoc, ApiParam, RESTResource
 
 
 PASSWORD_PARAMS = (('password', 'hashed_password'), ('service_password', 'service_hashed_password'))
+
+
+class Login(NamedTuple):
+    """Login of the web interfaces; an empty ``hashed_password`` means that no login is needed."""
+
+    user: str
+    hashed_password: str
 
 
 def hash_plain_passwords(http_data: dict) -> None:
@@ -91,6 +99,23 @@ class ConfigController(RESTResource):
             else:
                 config_dict[key] = update_data[key]
         return
+
+    def _changed_login(self, http_data: dict) -> Login | None:
+        """
+        Compare the login in the http section data from the admin frontend with the one of the running http module.
+
+        :param http_data: parameters of the http module, plaintext passwords already hashed
+        :return: the new login, None if http_data does not change it
+        """
+        [(user, account)] = self.module.mod_http.get_user_dict().items()
+        current = Login(user, account['password_hash'] or '')
+        new = current
+        if 'user' in http_data:
+            parameters = (self.http_conf or {})['parameters']
+            new = new._replace(user=http_data['user'] or parameters['user']['default'])
+        if 'hashed_password' in http_data:
+            new = new._replace(hashed_password=http_data['hashed_password'] or '')
+        return None if new == current else new
 
     def apply_live_params(self, saved_conf):
         """
@@ -325,6 +350,12 @@ class ConfigController(RESTResource):
             # update holidays and remove keys from self.core_confdata
             self.update_holidays(data)
 
+            new_login = self._changed_login(data.get('http', {}).get('data', {}))
+            new_secret = None
+            if new_login and new_login.hashed_password:
+                # stored before the password, so a failure here leaves the old password in place
+                new_secret = self.module.create_jwt_secret()
+
             # update etc/smarthome.yaml with data from admin frontend
             self.update_configdict(self.core_confdata, data, 'common')
             shyaml.yaml_save_roundtrip(self._sh.get_config_file(BASE_SH), self.core_confdata, create_backup=True)
@@ -332,11 +363,6 @@ class ConfigController(RESTResource):
 
             # update etc/module.yaml with data from admin frontend
             self.update_configdict(self.module_confdata['http'], data, 'http')
-            self.mod_http = Modules.get_instance().get_module('http')
-            hashed_password = data.get('http', {}).get('data', {}).get('hashed_password', '')
-            if hashed_password is None:
-                hashed_password = ''
-            self.mod_http._hashed_password = hashed_password
             self.update_configdict(self.module_confdata['admin'], data, 'admin')
 
             if self.module_confdata.get('websocket', None) is None:
@@ -363,6 +389,11 @@ class ConfigController(RESTResource):
             self.logger.info(f"Update: ['mqtt'] keys = {list(self.module_confdata['mqtt'])}")
             self.logger.info('Update: - enabled = {}'.format(self.module_confdata['mqtt'].get('enabled', None)))
             shyaml.yaml_save_roundtrip(self._sh.get_config_file(BASE_MODULE), self.module_confdata, create_backup=True)
+
+            if new_login:
+                self.module.mod_http.set_login(new_login.user, new_login.hashed_password)
+            if new_secret:
+                self.module.activate_jwt_secret(new_secret)
 
             result = {'result': 'ok'}
             return json.dumps(result)

@@ -312,7 +312,7 @@ class RESTResource:
 
     logger = logging.getLogger('REST')
     # injected by Admin.__init__; None makes verification fail closed until then
-    jwt_secret = None
+    jwt_secret: str | None = None
     #: origins other than the admin interface's own that may call the API from a browser (admin: cors_origins)
     cors_origins: frozenset[str] = frozenset()
 

@@ -50,13 +50,17 @@ class AuthController(RESTResource):
         if self.module.rest_dispatch_force_exception:
             self.logger.notice('REST_dispatch_execute warnlevel is set to EXCEPTION')
 
-        # self._user_dict = user_dict
-        self.jwt_secret = module.jwt_secret
-
-        http_user_dict = self.module.mod_http.get_user_dict()
-        self._user_dict = {user: data for user, data in http_user_dict.items() if data.get('password_hash')}
-
         return
+
+    @property
+    def jwt_secret(self) -> str:
+        """Current secret to sign and verify tokens with."""
+        return self.module.jwt_secret
+
+    def _users_with_password(self) -> dict[str, dict]:
+        """Return the users that need a password to log in, as currently set in the http module."""
+        users = self.module.mod_http.get_user_dict()
+        return {user: data for user, data in users.items() if data.get('password_hash')}
 
     # ======================================================================
     #  /api/authenticate
@@ -93,15 +97,20 @@ class AuthController(RESTResource):
 
         response = {}
         remote_ip = cherrypy.request.remote.ip
-        if self._user_dict == {}:
-            response['token'] = self._issue_token('Autologin', True, 7 * 24)
+        # read before the users, so a login checked against a password that is being changed yields an invalid token
+        secret = self.jwt_secret
+        users = self._users_with_password()
+        if not users:
+            response['token'] = self._issue_token('Autologin', True, 7 * 24, secret)
             self.logger.info(f'AuthController.authenticate(): Autologin from {remote_ip}')
         else:
             username = credentials.get('username', '')
-            user = self._user_dict.get(username, None)
+            user = users.get(username, None)
             if user and Utils.check_hashed_password(credentials.get('password', ''), user.get('password_hash', '')):
                 admin = 'admin' in user.get('groups', [])
-                response['token'] = self._issue_token(user.get('name', '?'), admin, self.module.login_expiration)
+                response['token'] = self._issue_token(
+                    user.get('name', '?'), admin, self.module.login_expiration, secret
+                )
                 self.logger.info(f"AuthController.authenticate(): login of user '{username}' from {remote_ip}")
             else:
                 self.logger.warning(
@@ -110,13 +119,14 @@ class AuthController(RESTResource):
                 raise cherrypy.HTTPError(401, 'invalid user name or password')
         return json.dumps(response)
 
-    def _issue_token(self, name: str, admin: bool, ttl_hours: float) -> str:
+    def _issue_token(self, name: str, admin: bool, ttl_hours: float, secret: str) -> str:
         """
         Return a signed JWT for a login.
 
         :param name: display name of the logged in user
         :param admin: True if the user belongs to the admin group
         :param ttl_hours: validity of the token in hours
+        :param secret: secret to sign the token with
         """
         url = cherrypy.url().split(':')[0] + ':' + cherrypy.url().split(':')[1]
         now = self.module.shtime.now()
@@ -129,11 +139,12 @@ class AuthController(RESTResource):
             'name': name,
             'admin': admin,
         }
-        return self._encode_token(payload)
+        return self._encode_token(payload, secret)
 
-    def _encode_token(self, payload: dict) -> str:
+    @staticmethod
+    def _encode_token(payload: dict, secret: str) -> str:
         """Sign ``payload`` as HS256 JWT; PyJWT < 2 returns bytes, PyJWT >= 2 str."""
-        token = jwt.encode(payload, self.jwt_secret, algorithm='HS256')
+        token = jwt.encode(payload, secret, algorithm='HS256')
         return token.decode('utf-8') if isinstance(token, bytes) else token
 
     # ======================================================================
@@ -144,17 +155,21 @@ class AuthController(RESTResource):
         Return the request's token, with a new expiry time if login_autorenew is set.
 
         :return: JSON with 'token', 'result' and 'description'
+        :raises cherrypy.HTTPError: 401 if the request's token is not valid (any more)
         """
         response = {}
 
+        secret = self.jwt_secret
         old_token = self.REST_get_jwt_token()
+        if not old_token:
+            raise cherrypy.HTTPError(401, 'Unauthorized')
         self.logger.debug('- renew_token(): decoded old token = {}'.format(old_token))
 
         if self.module.login_autorenew:
             new_token = dict(old_token)
             new_token['iat'] = self.module.shtime.now()
             new_token['exp'] = self.module.shtime.now() + timedelta(hours=self.module.login_expiration)
-            response['token'] = self._encode_token(new_token)
+            response['token'] = self._encode_token(new_token, secret)
             self.logger.info(
                 'AuthController.renew_token(): remote.ip = {}, user = {}'.format(
                     cherrypy.request.remote.ip, new_token['name']
@@ -162,7 +177,7 @@ class AuthController(RESTResource):
             )
             response['description'] = 'token renewed'
         else:
-            response['token'] = self._encode_token(old_token)
+            response['token'] = self._encode_token(old_token, secret)
             response['description'] = 'token not renewed'
         response['result'] = 'ok'
 

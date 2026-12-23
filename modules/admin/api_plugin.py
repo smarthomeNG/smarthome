@@ -63,7 +63,7 @@ def section_to_save(config: dict) -> dict:
 
 
 class PluginController(RESTResource):
-    def __init__(self, module, jwt_secret=False):
+    def __init__(self, module):
         self._sh = module._sh
         self.module = module
         self.base_dir = self._sh.get_basedir()
@@ -75,7 +75,6 @@ class PluginController(RESTResource):
         self.plugins = Plugins.get_instance()
 
         self.plugin_data = {}
-        self.jwt_secret = jwt_secret
         return
 
     def get_body(self):
