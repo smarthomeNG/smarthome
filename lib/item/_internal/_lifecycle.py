@@ -31,6 +31,8 @@ import logging
 
 from lib.constants import PLUGIN_PARSE_ITEM, PLUGIN_REMOVE_ITEM
 
+from ._autotimer import release_cycle_references
+
 logger = logging.getLogger('lib.item')
 
 
@@ -64,7 +66,8 @@ def bind_to_plugins(item):
 def _remove_scheduler_jobs(item):
     """
     Remove all scheduler jobs that may have been registered for *item*
-    (cycle/crontab, autotimer/threshold timer, hysteresis up/low timers).
+    (cycle/crontab, autotimer/threshold timer, hysteresis up/low timers),
+    and stop following the items its cycle time is calculated from.
 
     ``scheduler.remove()`` is a safe no-op if a given job was never
     registered, so all four names are removed unconditionally.
@@ -72,6 +75,7 @@ def _remove_scheduler_jobs(item):
     base = item._itemname_prefix + item.id()
     for suffix in ('', '-Timer', '-UpTimer', '-LoTimer'):
         item._sh.scheduler.remove(base + suffix)
+    release_cycle_references(item)
 
 
 def _stop_fading(item):

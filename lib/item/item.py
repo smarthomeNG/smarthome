@@ -130,6 +130,7 @@ from ._internal._autotimer import (
     get_attr_value as _get_attr_value,
     get_items_from_string as _get_items_from_string,
     init_start_scheduler as _init_start_scheduler,
+    update_cycle as _update_cycle_fn,
     item_timer as _item_timer,
     item_remove_timer as _item_remove_timer,
     item_autotimer as _item_autotimer,
@@ -261,6 +262,8 @@ class Item:
         self._fading = False
         self._items_to_trigger = []
         self._hysteresis_items_to_trigger = []
+        self._cycle_references: list[Item] = []
+        """Items the cycle time is calculated from; each has _update_cycle() as method trigger."""
         self._history = ItemHistory(self.shtime.now())
         self._lock = threading.Condition()
         self.__logics_to_trigger = []
@@ -1278,6 +1281,10 @@ class Item:
     def _init_start_scheduler(self):
         """Start crontab/cycle schedulers — delegates to _autotimer.init_start_scheduler()."""
         _init_start_scheduler(self)
+
+    def _update_cycle(self, item=None, caller=None, source=None, dest=None):
+        """Method trigger of the items the cycle time is calculated from — delegates to _autotimer.update_cycle()."""
+        _update_cycle_fn(self)
 
     def __get_items_from_string(self, string):
         """Return Item objects referenced in string — delegates to _autotimer.get_items_from_string()."""

@@ -189,6 +189,7 @@ def init_start_scheduler(item):
     Register crontab / cycle scheduler entries for *item*.
 
     Called from Items.load_itemdefinitions() after all items are loaded.
+    The cycle follows the items its time is calculated from, see :func:`update_cycle`.
 
     :param item: the Item instance
     """
@@ -200,10 +201,38 @@ def init_start_scheduler(item):
     if cycle_time is not None:
         cycle_value = get_attr_value(item, 'cycle')
 
-    items = get_items_from_string(item, item._cycle_time)
     item._sh.scheduler.add(
-        item._itemname_prefix + item._path, item, cron=item._crontab, cycle=cycle_time, value=cycle_value, items=items
+        item._itemname_prefix + item._path, item, cron=item._crontab, cycle=cycle_time, value=cycle_value
     )
+    release_cycle_references(item)
+    for referenced in get_items_from_string(item, item._cycle_time):
+        referenced.add_method_trigger(item._update_cycle)
+        item._cycle_references.append(referenced)
+
+
+def release_cycle_references(item):
+    """
+    Stop *item* from following the items its ``cycle`` time is calculated from.
+
+    :param item: the Item instance
+    """
+    for referenced in item._cycle_references:
+        if item._update_cycle in referenced.get_method_triggers():
+            referenced.remove_method_trigger(item._update_cycle)
+    item._cycle_references.clear()
+
+
+def update_cycle(item):
+    """
+    Restart the cycle job of *item* with the current cycle time and value; an invalid time is logged and ignored.
+
+    :param item: the Item instance
+    """
+    cycle_time = get_attr_time(item, 'cycle')
+    if cycle_time is None:
+        logger.warning(f"Item {item._path}: cycle time '{item._cycle_time}' has no valid value, keeping the cycle")
+        return
+    item._sh.scheduler.change(item._itemname_prefix + item._path, cycle={cycle_time: get_attr_value(item, 'cycle')})
 
 
 # ---------------------------------------------------------------------------
