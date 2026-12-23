@@ -692,6 +692,7 @@ class Tcp_client(object):
         # private properties
         self.__connect_thread = None
         self.__connect_threadlock = threading.Lock()
+        self.__disconnect_lock = threading.Lock()
         self.__receive_thread = None
         self.__running = False
 
@@ -844,9 +845,10 @@ class Tcp_client(object):
                 )
                 return False
 
+        sock = self._socket
         try:
             if self._is_connected:
-                self._socket.sendall(message)
+                sock.sendall(message)
             else:
                 return False
 
@@ -857,11 +859,8 @@ class Tcp_client(object):
                 self.logger.warning(f'{self._id} detected timeout, disconnecting, send failed.')
             else:
                 self.logger.warning(f'{self._id} detected disconnect, send failed.')
-            self._is_connected = False
-            try:
-                self._socket.shutdown()
-            except Exception:
-                pass
+            if not self._mark_disconnected(sock):
+                return False
             if self._disconnected_callback:
                 self._disconnected_callback(self)
             if self._autoreconnect:
@@ -873,6 +872,25 @@ class Tcp_client(object):
             self.logger.warning(f'{self._id} unhandleded error on sending, cannot send data {message}. Error: {e}')
             raise
 
+        return True
+
+    def _mark_disconnected(self, sock) -> bool:
+        """
+        Mark a connection as lost and shut its socket down.
+
+        Sending and receiving run in different threads and can both notice the same loss.
+
+        :param sock: socket of the lost connection
+        :return: True if the caller has to handle the loss (callback, reconnect), False if it is already handled
+        """
+        with self.__disconnect_lock:
+            if not self._is_connected or sock is not self._socket:
+                return False
+            self._is_connected = False
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         return True
 
     def _connect_thread_worker(self):
@@ -958,7 +976,8 @@ class Tcp_client(object):
         # waitobj.watch(self._socket, read=True)
         # neu:
         selector = selectors.DefaultSelector()
-        selector.register(self._socket, selectors.EVENT_READ)
+        sock = self._socket
+        selector.register(sock, selectors.EVENT_READ)
         __buffer = b''
 
         self._is_receiving = True
@@ -966,7 +985,7 @@ class Tcp_client(object):
             self._receiving_callback(self)
         # try to find possible "hidden" errors
         try:
-            while self._is_connected and self.__running:
+            while self._is_connected and self.__running and sock is self._socket:
                 # alt
                 # events = waitobj.wait(1000)     # BMX
                 # for fileno, read, write in events:  # BMX
@@ -977,7 +996,7 @@ class Tcp_client(object):
                     if mask & selectors.EVENT_READ:
                         timeout = False
                         try:
-                            msg = self._socket.recv(4096)
+                            msg = sock.recv(4096)
                         except TimeoutError:
                             # a plain recv timeout (from settimeout()) has errno=None,
                             # not a numbered errno at all -- always expected here
@@ -1040,22 +1059,15 @@ class Tcp_client(object):
                         # If empty peer has closed the connection
                         else:
                             if self.__running:
+                                if not self._mark_disconnected(sock):
+                                    return
                                 self._is_receiving = False
-                                self._is_connected = False
-                                try:
-                                    self._socket.shutdown(socket.SHUT_RDWR)
-                                except Exception:
-                                    pass
                                 if timeout:
                                     # TimeoutError exception caught
                                     self.logger.warning(f'{self._id} connection timed out, disconnecting.')
                                 else:
                                     # default state, peer closed connection
                                     self.logger.warning(f'{self._id} connection closed by peer')
-                                # alt
-                                # waitobj.unwatch(self._socket)
-                                # neu
-                                selector.unregister(self._socket)
                                 if self._disconnected_callback is not None:
                                     try:
                                         self._disconnected_callback(self)
@@ -1067,9 +1079,7 @@ class Tcp_client(object):
                                 if self._autoreconnect:
                                     self.logger.debug(f'{self._id} autoreconnect enabled')
                                     self.connect()
-                                if self._is_connected:
-                                    self.logger.debug(f'{self._id} set read watch on socket again')
-                                    selector.register(self._socket, selectors.EVENT_READ)
+                                return
                             else:
                                 # socket shut down by self.close, no error
                                 self.logger.debug(f'{self._id} connection shut down by call to close method')

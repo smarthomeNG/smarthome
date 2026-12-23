@@ -886,6 +886,7 @@ class Scheduler(threading.Thread):
         :param next:
         :param from_smartplugin: Only to set to True, if called from the internal method in SmartPlugin class
         :param items: None or list of items to register for update_item calls (if cycle time is calculated from expression containing item(s))
+        :raises Exception: if cron can't be evaluated; an existing entry of that name is kept then
         """
         # set shtime and items if they were initialized to None in __init__  (potenital timing problem in init of shng)
         if self.shtime is None:
@@ -995,6 +996,7 @@ class Scheduler(threading.Thread):
                 #     logger.error(f'cycle not in dict format: {cycle} ({type(cycle)}) for scheduler {name}')
                 #     return
 
+                previous = self._scheduler.get(name)
                 self._scheduler[name] = {
                     'prio': prio,
                     'obj': obj,
@@ -1006,7 +1008,14 @@ class Scheduler(threading.Thread):
                     'active': True,
                 }
                 if next is None:
-                    self._next_time(name, offset)
+                    try:
+                        self._next_time(name, offset)
+                    except Exception:
+                        if previous is None:
+                            del self._scheduler[name]
+                        else:
+                            self._scheduler[name] = previous
+                        raise
             except Exception:
                 raise
                 # logger.error(f"Exception: {e} while trying to add a new entry to scheduler")

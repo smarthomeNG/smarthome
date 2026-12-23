@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import tests.common as common
@@ -27,11 +28,15 @@ class TestInstallResult(unittest.TestCase):
         self.addCleanup(lib.vardir.set_var_dir, None)
         self.shpypi = Shpypi.get_instance() or Shpypi(base=self.dir, for_tests=True)
 
-    def _install(self, script):
+    def _write_pip(self, script):
         pip = os.path.join(self.dir, 'pip')
         with open(pip, 'w') as f:
             f.write('#!/bin/sh\n' + script)
         os.chmod(pip, stat.S_IRWXU)
+        return pip
+
+    def _install(self, script):
+        pip = self._write_pip(script)
         return self.shpypi.install_requirements('base', logging=False, pip3_command=pip)
 
     def test_output_on_stderr_is_no_failure(self):
@@ -51,6 +56,32 @@ esac
 """
         with mock.patch('lib.shpypi.is_virtualenv', return_value=False):
             self.assertTrue(self._install(script))
+
+    def test_paths_with_spaces(self):
+        base = os.path.join(self.dir, 'smart home')
+        os.makedirs(os.path.join(base, 'requirements'))
+        requirements = os.path.join(base, 'requirements', 'base.txt')
+        with open(requirements, 'w'):
+            pass
+        self.dir = base
+        script = f'[ "$3" = "{requirements}" ]\n'
+        with mock.patch.object(self.shpypi, '_sh_dir', base):
+            self.assertTrue(self._install(script))
+
+    def test_pip_list_with_spaces_in_paths(self):
+        base = os.path.join(self.dir, 'smart home')
+        os.makedirs(base)
+        self.dir = base
+        pip = self._write_pip('echo "$1"\n')
+        target = os.path.join(base, 'pip list.txt')
+        with mock.patch.object(self.shpypi, 'sh', SimpleNamespace(_pip_command=pip)):
+            self.shpypi.create_pip_list(target)
+        with open(target) as f:
+            self.assertEqual('list', f.read().strip())
+
+    def test_pip_command_with_arguments(self):
+        pip = self._write_pip('[ "$1 $2" = "-m pip" ]\n')
+        self.assertTrue(self.shpypi.install_requirements('base', logging=False, pip3_command=f'{pip} -m pip'))
 
 
 if __name__ == '__main__':

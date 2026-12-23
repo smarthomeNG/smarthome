@@ -273,10 +273,31 @@ class _SkyfieldBackend(_OrbBackend):
         # needs no live Shtime/smarthome instance and never falls back to the user's home dir
         return os.path.join(get_var_dir(), DIR_CACHE, 'skyfield-data')
 
-    # skyfield fails on a search window starting at a crossing, so rise/set searches begin earlier
-    SEARCH_LEAD = datetime.timedelta(hours=6)
+    # skyfield fails on a search window starting at an event: begin earlier, the second lead is for an event at the first
+    SEARCH_LEADS = (datetime.timedelta(hours=6), datetime.timedelta(hours=9))
     # the same event computed twice differs by less than this
     SAME_EVENT = datetime.timedelta(seconds=1)
+
+    def _find_events(self, find, start, end):
+        """
+        Search the events between start and end.
+
+        :param find: function of the first and last skyfield time to search, returning an iterable of skyfield times
+        :param start: utc datetime, only events later than this are returned
+        :param end: utc datetime
+        :return: sorted list of utc datetimes
+        """
+        t1 = self._ts.from_datetime(end)
+        times = []
+        for lead in self.SEARCH_LEADS:
+            try:
+                times = find(self._ts.from_datetime(start - lead), t1)
+                break
+            except ValueError:
+                if lead == self.SEARCH_LEADS[-1]:
+                    raise
+        found = (t.utc_datetime().replace(tzinfo=tzutc()) for t in times)
+        return sorted(t for t in found if t > start + self.SAME_EVENT)
 
     def _find_crossings(self, search_fn, observer, orb, start, end, doff):
         """
@@ -290,12 +311,49 @@ class _SkyfieldBackend(_OrbBackend):
         :param doff: horizon in degrees
         :return: sorted list of utc datetimes of real crossings
         """
-        t0 = self._ts.from_datetime(start - self.SEARCH_LEAD)
-        t1 = self._ts.from_datetime(end)
-        times, events = search_fn(observer, orb, t0, t1, doff)
-        # events is False where the body merely transits without touching the horizon
-        found = (t.utc_datetime().replace(tzinfo=tzutc()) for t, real in zip(times, events) if real)
-        return sorted(t for t in found if t > start + self.SAME_EVENT)
+
+        def _find(t0, t1):
+            times, events = search_fn(observer, orb, t0, t1, doff)
+            # events is False where the body merely transits without touching the horizon
+            return [t for t, real in zip(times, events) if real]
+
+        return self._find_events(_find, start, end)
+
+    def _find_transits(self, observer, orb, start, end):
+        """
+        Search the upper meridian crossings between start and end.
+
+        :param observer: skyfield observer
+        :param orb: skyfield body
+        :param start: utc datetime, only crossings later than this are returned
+        :param end: utc datetime
+        :return: sorted list of utc datetimes
+        """
+        return self._find_events(lambda t0, t1: skyfield_almanac.find_transits(observer, orb, t0, t1), start, end)
+
+    def _find_antitransits(self, observer, orb, start, end):
+        """
+        Search the lower meridian crossings between start and end.
+
+        skyfield has no public antitransit finder; almanac.find_transits() looks for hour angle 0 (upper
+        meridian crossing). almanac._find() is the private generic search helper find_transits() itself
+        uses - it is called here with a target hour angle of pi (180°, lower meridian crossing).
+
+        :param observer: skyfield observer
+        :param orb: skyfield body
+        :param start: utc datetime, only crossings later than this are returned
+        :param end: utc datetime
+        :return: sorted list of utc datetimes
+        """
+
+        def _antitransit_hour_angle(latitude, declination, altitude_radians):
+            return math.pi
+
+        def _find(t0, t1):
+            times, _events = skyfield_almanac._find(observer, orb, t0, t1, 0, _antitransit_hour_angle)
+            return times
+
+        return self._find_events(_find, start, end)
 
     def _body(self, body):
         self._ensure_loaded()
@@ -317,32 +375,14 @@ class _SkyfieldBackend(_OrbBackend):
         # doff (degree offset for the horizon) only affects rise/set, not transit
         # (the meridian crossing happens regardless of horizon) - kept as a
         # parameter purely to match the shared _OrbBackend interface.
-        observer = self._observer(lon, lat, elev)
-        orb = self._body(body)
-        t0 = self._ts.from_datetime(date_utc)
-        t1 = self._ts.from_datetime(date_utc + datetime.timedelta(days=2))
-        times = skyfield_almanac.find_transits(observer, orb, t0, t1)
-        if len(times) == 0:
-            return None
-        return times[0].utc_datetime().replace(tzinfo=tzutc())
+        end = date_utc + datetime.timedelta(days=2)
+        times = self._find_transits(self._observer(lon, lat, elev), self._body(body), date_utc, end)
+        return times[0] if times else None
 
     def next_antitransit(self, lon, lat, elev, body, date_utc, doff):
-        # skyfield has no public antitransit finder; almanac.find_transits() looks
-        # for hour angle 0 (upper meridian crossing). almanac._find() is the
-        # private generic search helper find_transits() itself uses - reuse it
-        # directly with a target hour angle of pi (180°, lower meridian crossing).
-        observer = self._observer(lon, lat, elev)
-        orb = self._body(body)
-        t0 = self._ts.from_datetime(date_utc)
-        t1 = self._ts.from_datetime(date_utc + datetime.timedelta(days=2))
-
-        def _antitransit_hour_angle(latitude, declination, altitude_radians):
-            return math.pi
-
-        times, _events = skyfield_almanac._find(observer, orb, t0, t1, 0, _antitransit_hour_angle)
-        if len(times) == 0:
-            return None
-        return times[0].utc_datetime().replace(tzinfo=tzutc())
+        end = date_utc + datetime.timedelta(days=2)
+        times = self._find_antitransits(self._observer(lon, lat, elev), self._body(body), date_utc, end)
+        return times[0] if times else None
 
     def next_rising(self, lon, lat, elev, body, date_utc, doff, center):
         # center (use_center in the ephem backend) has no equivalent in skyfield's
@@ -449,15 +489,9 @@ class _SkyfieldCachedBackend(_SkyfieldBackend):
         entries = self._find_crossings(search_fn, observer, orb, start, end, doff)
         return start, end, entries
 
-    def _refill_transit(self, lon, lat, elev, body, doff, search_fn, start):
-        observer = self._observer(lon, lat, elev)
-        orb = self._body(body)
+    def _refill_transit(self, lon, lat, elev, body, find, start):
         end = start + datetime.timedelta(days=self.CACHE_HORIZON_DAYS)
-        t0 = self._ts.from_datetime(start)
-        t1 = self._ts.from_datetime(end)
-        times = search_fn(observer, orb, t0, t1)
-        entries = sorted(t.utc_datetime().replace(tzinfo=tzutc()) for t in times)
-        return start, end, entries
+        return start, end, find(self._observer(lon, lat, elev), self._body(body), start, end)
 
     def _lookup(self, cache, doff, date_utc, refill, max_proximity_days=None):
         cached = cache.get(doff)
@@ -523,24 +557,16 @@ class _SkyfieldCachedBackend(_SkyfieldBackend):
             self._transit_cache,
             doff,
             date_utc,
-            lambda start: self._refill_transit(lon, lat, elev, body, doff, skyfield_almanac.find_transits, start),
+            lambda start: self._refill_transit(lon, lat, elev, body, self._find_transits, start),
         )
 
     def next_antitransit(self, lon, lat, elev, body, date_utc, doff):
         self._ensure_loaded()
-
-        def _antitransit_hour_angle(latitude, declination, altitude_radians):
-            return math.pi
-
-        def _find_antitransits(observer, orb, t0, t1):
-            times, _events = skyfield_almanac._find(observer, orb, t0, t1, 0, _antitransit_hour_angle)
-            return times
-
         return self._lookup(
             self._antitransit_cache,
             doff,
             date_utc,
-            lambda start: self._refill_transit(lon, lat, elev, body, doff, _find_antitransits, start),
+            lambda start: self._refill_transit(lon, lat, elev, body, self._find_antitransits, start),
         )
 
 
@@ -619,6 +645,7 @@ class Orb:
         :param lon: longitude of observer in degrees
         :param lat: latitude of observer in degrees
         :param elev: elevation of observer in meters
+        :param neverup_delta: distance in degrees kept from the highest/lowest altitude when a degree offset is out of reach
         :param backend: name of the ephemeris backend to use (currently only 'ephem')
         """
         try:
@@ -642,13 +669,11 @@ class Orb:
         self.lat = lat
         self.lon = lon
         self.elev = elev
-        self.neverup_delta = None
+        self.neverup_delta = neverup_delta
+        if not neverup_delta == 0.00001:
+            logger.notice(f'neverup_delta was adjusted to {neverup_delta} for {orb} calculations')
 
-        if self.orb == 'sun':
-            self.neverup_delta = neverup_delta
-            if not neverup_delta == 0.00001:
-                logger.notice(f'neverup_delta was adjusted to {neverup_delta} for sun calculations')
-        elif self.orb == 'moon':
+        if self.orb == 'moon':
             self.phase = self._phase
             self.light = self._light
 

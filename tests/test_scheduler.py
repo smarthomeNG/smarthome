@@ -36,6 +36,7 @@ common.register_shng_log_levels()
 
 from lib.scheduler import _PriorityQueue, Scheduler
 from lib.shtime import Shtime
+from lib.triggertimes import TriggerTimes
 import lib.scheduler as _scheduler_module
 
 
@@ -678,6 +679,29 @@ class TestUpdateItemLocking(unittest.TestCase):
             t.join(timeout=2)
 
         self.assertFalse(acquired, 'update_item() must hold self._lock for its entire duration')
+
+
+class TestAddWithInvalidCrontab(unittest.TestCase):
+    """add() with a crontab that can't be evaluated raises and leaves the scheduler entries as they were."""
+
+    INVALID_CRON = 'a b c d'
+
+    def setUp(self):
+        self.sched, _ = _make_scheduler()
+        self.sched._scheduler = {}
+        self.sched.crontabs = TriggerTimes(None)
+
+    def test_no_entry_is_left_behind(self):
+        with self.assertRaises(ValueError):
+            self.sched.add('job', print, cron=self.INVALID_CRON)
+        self.assertIsNone(self.sched.get('job'))
+
+    def test_existing_entry_is_kept(self):
+        self.sched.add('job', print, cycle=300)
+        before = dict(self.sched.get('job') or {})
+        with self.assertRaises(ValueError):
+            self.sched.add('job', print, cron=self.INVALID_CRON)
+        self.assertEqual(before, self.sched.get('job'))
 
 
 if __name__ == '__main__':

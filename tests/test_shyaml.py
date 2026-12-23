@@ -124,6 +124,12 @@ class TestYamlLoad(unittest.TestCase):
 class TestYamlLoadFromString(unittest.TestCase):
     # yaml_load_fromstring returns a (data, errstr) tuple
 
+    def test_content_is_not_logged(self):
+        with self.assertLogs('lib.shyaml', level='DEBUG') as logs:
+            shyaml.yaml_load_fromstring('password: secret_value\n')
+            shyaml.yaml_load_fromstring('password: secret_value\n', ordered=True)
+        self.assertNotIn('secret_value', '\n'.join(logs.output))
+
     def test_simple_dict(self):
         data, err = shyaml.yaml_load_fromstring('key: value\nnum: 3\n')
         self.assertEqual(data['key'], 'value')

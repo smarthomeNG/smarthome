@@ -793,5 +793,79 @@ class TestRiseSetOffsetsSkyfieldCached(TestRiseSetOffsets):
     BACKEND = 'skyfield-cached'
 
 
+class TestSearchStartsAtEvent(unittest.TestCase):
+    """A search starting on (or at any distance from) an event yields the following event."""
+
+    BACKEND = 'ephem'
+
+    def setUp(self):
+        self.shtime = _make_shtime()
+
+    def _orb(self, body):
+        return Orb(body, BERLIN_LON, BERLIN_LAT, BERLIN_ELEV, backend=self.BACKEND)
+
+    def _check(self, name, delay):
+        for body in ('sun', 'moon'):
+            for day in range(0, 30, 3):
+                with self.subTest(body=body, method=name, day=day):
+                    event = getattr(self._orb(body), name)(dt=_SPRING_EQUINOX + datetime.timedelta(days=day))
+                    # a new object, so that no backend answers from its cache
+                    following = getattr(self._orb(body), name)(dt=event + delay)
+                    self.assertGreater(following - event, datetime.timedelta(hours=23))
+                    self.assertLess(following - event, datetime.timedelta(hours=27))
+
+    def test_noon_and_midnight_from_their_own_result(self):
+        self._check('noon', datetime.timedelta())
+        self._check('midnight', datetime.timedelta())
+
+    def test_six_hours_after_the_event(self):
+        for name in ('noon', 'midnight', 'rise', 'set'):
+            self._check(name, datetime.timedelta(hours=6))
+
+
+@unittest.skipUnless(HAS_SKYFIELD, 'skyfield not installed')
+class TestSearchStartsAtEventSkyfield(TestSearchStartsAtEvent):
+    BACKEND = 'skyfield'
+
+
+@unittest.skipUnless(HAS_SKYFIELD, 'skyfield not installed')
+class TestSearchStartsAtEventSkyfieldCached(TestSearchStartsAtEvent):
+    BACKEND = 'skyfield-cached'
+
+
+class TestMoonDegreeOffset(unittest.TestCase):
+    """moon.rise()/moon.set() accept a degree offset like the sun does."""
+
+    BACKEND = 'ephem'
+
+    def setUp(self):
+        self.shtime = _make_shtime()
+        self.moon = Orb('moon', BERLIN_LON, BERLIN_LAT, BERLIN_ELEV, backend=self.BACKEND)
+
+    def test_moon_is_at_the_offset(self):
+        for method in (self.moon.rise, self.moon.set):
+            for doff in (-6, 6):
+                with self.subTest(method=method.__name__, doff=doff):
+                    result = method(doff, dt=_SPRING_EQUINOX)
+                    self.assertAlmostEqual(self.moon.pos(degree=True, dt=result)[1], doff, delta=1)
+
+    def test_offset_out_of_reach_does_not_raise(self):
+        for method in (self.moon.rise, self.moon.set):
+            for doff in (-85, 85):
+                with self.subTest(method=method.__name__, doff=doff):
+                    result = method(doff, dt=_SPRING_EQUINOX)
+                    self.assertTrue(result is None or result > _SPRING_EQUINOX)
+
+
+@unittest.skipUnless(HAS_SKYFIELD, 'skyfield not installed')
+class TestMoonDegreeOffsetSkyfield(TestMoonDegreeOffset):
+    BACKEND = 'skyfield'
+
+
+@unittest.skipUnless(HAS_SKYFIELD, 'skyfield not installed')
+class TestMoonDegreeOffsetSkyfieldCached(TestMoonDegreeOffset):
+    BACKEND = 'skyfield-cached'
+
+
 if __name__ == '__main__':
     unittest.main()

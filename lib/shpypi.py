@@ -545,7 +545,7 @@ class Shpypi:
     def create_pip_list(self, dest_file):
         pip_command = self.get_pip_command()
 
-        command_line = pip_command + ' list >' + dest_file
+        command_line = f'{self._shell_command(pip_command)} list >{self._shell_quote(dest_file)}'
         if logging:
             self.logger.info('> ' + command_line)
         else:
@@ -555,7 +555,27 @@ class Shpypi:
         return
 
     @staticmethod
-    def build_install_command(pip_command: str, req_filepath: str, in_virtualenv: bool | None = None) -> str:
+    def _shell_quote(path: str) -> str:
+        """
+        Quote a path for use in a shell command line
+
+        :param path: path to quote
+        :return: the path as a single shell word
+        """
+        return subprocess.list2cmdline([path]) if os.name == 'nt' else shlex.quote(path)
+
+    @classmethod
+    def _shell_command(cls, pip_command: str) -> str:
+        """
+        Return the pip command as start of a shell command line
+
+        :param pip_command: path of the pip executable, or a command with arguments (e.g. ``python3 -m pip``)
+        :return: quoted path or the unchanged command
+        """
+        return cls._shell_quote(pip_command) if os.path.isfile(pip_command) else pip_command
+
+    @classmethod
+    def build_install_command(cls, pip_command: str, req_filepath: str, in_virtualenv: bool | None = None) -> str:
         """
         Build the pip command line to install a requirements file
 
@@ -569,7 +589,10 @@ class Shpypi:
         if in_virtualenv is None:
             in_virtualenv = is_virtualenv()
         user_flag = '' if in_virtualenv else ' --user'
-        return f'{pip_command} install -r {req_filepath}{user_flag} --no-warn-script-location'
+        return (
+            f'{cls._shell_command(pip_command)} install -r {cls._shell_quote(req_filepath)}'
+            f'{user_flag} --no-warn-script-location'
+        )
 
     def install_requirements(self, req_type, logging=True, pip3_command=None):
         req_type_display = req_type
@@ -644,7 +667,9 @@ class Shpypi:
                         + req_type_display
                         + ' requirements only to current virtual environment, please wait...'
                     )
-                returncode, stdout, stderr = self._run_install_command(pip_command + ' install -r ' + req_filepath)
+                returncode, stdout, stderr = self._run_install_command(
+                    self.build_install_command(pip_command, req_filepath, in_virtualenv=True)
+                )
         if logging:
             self.logger.debug("stdout = 'Output from PIP command:\n{}'".format(stdout))
         if not logging:

@@ -299,7 +299,7 @@ def yaml_load_fromstring(string, ordered=False):
     dict_type = 'dict'
     if ordered:
         dict_type = 'OrderedDict'
-    logger.info("Loading '{}' to '{}'".format(string, dict_type))
+    logger.info(f"Loading a string of {len(string)} characters to '{dict_type}'")
     y = None
 
     estr = ''
