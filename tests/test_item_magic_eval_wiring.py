@@ -182,6 +182,67 @@ class TestInitialEvalOfWiredItems(_MagicBase):
         self.assertEqual(after_load, self.tot()())
 
 
+class TestMagicEvalAfterRemoval(_MagicBase):
+    """A magic eval that loses a trigger item is evaluated again, as after a restart."""
+
+    CHILDREN = ''.join(
+        f'    {name}:\n        type: num\n        value: {value}\n' for name, value in zip('abc', (1, 2, 4))
+    )
+    TREE = 'tot:\n    type: num\n    eval: sum\n    eval_trigger: [.a, .b, .c]\n' + CHILDREN
+
+    def test_removed_trigger_item(self):
+        self.load(self.TREE)
+        self.items.return_item('tot.a')(3)
+        self.assertEqual(9, self.tot()())
+
+        self.items.remove_item(self.items.return_item('tot.b'), persist=False)
+
+        self.assertEqual(7, self.tot()())
+
+    def test_removed_subtree_with_several_trigger_items(self):
+        self.load_tree('sum', 'a', 'b')
+        self.set_values('sum', a=True, b=True)
+        self.assertEqual(6, self.tot()())
+
+        self.items.remove_item(self.items.return_item('room.a'), persist=False, recursive=True)
+
+        self.assertEqual(4, self.tot()())
+
+    def test_removed_together_with_its_trigger_items(self):
+        self.load(self.TREE)
+        self.triggered.clear()
+
+        self.items.remove_item(self.tot(), persist=False, recursive=True)
+
+        self.assertEqual([], self.triggered)
+
+    def test_edited_trigger_list(self):
+        for cache in (False, True):
+            with self.subTest(cache=cache):
+                self.setUp()
+                self.sh._cache_dir = self.tmpdir.name + os.sep
+                self.load(self.TREE.replace('    eval: sum', f'    cache: {cache}\n    eval: sum'))
+                self.items.return_item('tot.a')(3)
+                self.assertEqual(9, self.tot()())
+
+                self.items.edit_item(
+                    self.tot(), {'type': 'num', 'cache': cache, 'eval': 'sum', 'eval_trigger': ['.a', '.c']}
+                )
+
+                self.assertEqual(7, self.tot()())
+
+    def test_edit_that_keeps_the_sources_does_not_evaluate_again(self):
+        self.load(self.TREE)
+        self.items.return_item('tot.a')(3)
+        self.triggered.clear()
+
+        self.items.edit_item(
+            self.tot(), {'type': 'num', 'eval': 'sum', 'eval_trigger': ['.a', '.b', '.c'], 'remark': 'edited'}
+        )
+
+        self.assertEqual([], self.triggered)
+
+
 class TestMagicEvalAfterSync(_MagicBase):
     def test_sync_adds_new_items_to_the_expression_like_a_restart(self):
         expected = self.restart_result('sum')

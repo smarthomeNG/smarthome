@@ -1317,15 +1317,13 @@ class Item:
         would recompute from an already-current value (double-counting for
         accumulator-style evals).
 
-        :param ignore_changes: run the eval even if the value changed since init; only for evals that are a pure
-                               function of their trigger items (magic eval keywords)
+        :param ignore_changes: run the eval even if the item is cached or its value changed since init; only for
+                               evals that are a pure function of their trigger items (magic eval keywords)
         """
         if self._trigger:
             # Only if item has an eval_trigger
-            if (
-                self._eval
-                and not self._cache
-                and (ignore_changes or self._history.get_last_change_by().startswith('Init'))
+            if self._eval and (
+                ignore_changes or (not self._cache and self._history.get_last_change_by().startswith('Init'))
             ):
                 # Only if item has an eval expression
                 self._sh.trigger(

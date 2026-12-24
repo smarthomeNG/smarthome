@@ -1469,6 +1469,7 @@ class Items:
 
         old_instance = item.conf.get(KEY_INSTANCE)
         was_cached = bool(item._cache)
+        old_eval = item._eval
         vars(item).update(attributes)
         item.property.init_dynamic_properties()
 
@@ -1476,7 +1477,7 @@ class Items:
         # expansion, registers this item onto its new trigger targets).
         item._init_prerun()
         item._init_start_scheduler()
-        item._init_run()
+        item._init_run(ignore_changes=item._eval_magic is not None and item._eval != old_eval)
 
         if notify_plugins:
             # Rebind to plugins per the NEW config — mirrors the same loop
@@ -1698,6 +1699,8 @@ class Items:
         A plugin that stops itself because it used a removed item is started
         again, once for the whole operation.
 
+        Items with a magic eval (``sum``, ``and``, ...) that was triggered by a removed item are evaluated again.
+
         :param item: The item to delete
         :param persist: If True (default), also remove the item's entry
                          from the yaml files defining it, if any.
@@ -1724,6 +1727,12 @@ class Items:
                 f"Item '{item.property.path}' has {len(children)} sub-item(s) — set recursive to delete them too"
             )
 
+        magic_evals = {
+            id(triggered): triggered
+            for removed in _flatten_with_children(item)
+            for triggered in removed._items_to_trigger
+            if triggered._eval_magic is not None
+        }
         running_plugins = [p for p in item.plugins.return_plugins() if getattr(p, 'alive', False)]
         path = item.property.path
         from_files = persist and any(descendant._filename for descendant in _flatten_with_children(item))
@@ -1733,6 +1742,10 @@ class Items:
                 self._remove_item_tree(item, persist, filenames)
         finally:
             self._resume_plugins(running_plugins, f"removal of item '{path}'")
+
+        for triggered in magic_evals.values():
+            if self.return_item(triggered.property.path) is triggered:
+                triggered._init_run(ignore_changes=True)
 
     def _remove_item_tree(self, item: Item, persist: bool, filenames: list[str]) -> None:
         """
