@@ -84,6 +84,7 @@ from lib.item._internal._lifecycle import (
 )
 from lib.item._internal._parsing import check_item_name_collision, refresh_magic_eval, wire_incoming_triggers
 from lib.item._internal._pathresolution import get_absolutepath, split_destitem_from_value
+from lib.item.helpers import cache_write
 from lib.item._internal._treediff import (
     AttrValue,
     ItemChangeKind,
@@ -1467,6 +1468,7 @@ class Items:
             self._plugins_remove_item(item)
 
         old_instance = item.conf.get(KEY_INSTANCE)
+        was_cached = bool(item._cache)
         vars(item).update(attributes)
         item.property.init_dynamic_properties()
 
@@ -1492,6 +1494,9 @@ class Items:
                 f'{item._type} after edit — resetting to default.'
             )
             item._value = ITEM_DEFAULTS[item._type]
+
+        if item._cache and not was_cached:
+            cache_write(item._cache, item._value)
 
         if filename:
             self._persist_edited_config(item.property.path, filename, config)
@@ -2848,7 +2853,7 @@ class Items:
                         if key not in config:
                             continue
                         entries = [config[key]] if isinstance(config[key], str) else config[key]
-                        remaining = [entry_path for entry_path in entries if entry_path != path]
+                        remaining = [entry for entry in entries if get_absolutepath(ref_item, entry, key) != path]
                         if len(remaining) == len(entries):
                             continue
                         if remaining:
@@ -2860,7 +2865,14 @@ class Items:
                 elif attr_name in ('on_change', 'on_update'):
                     entries = config.get(attr_name, [])
                     entries = [entries] if isinstance(entries, str) else entries
-                    remaining = [text for text in entries if split_destitem_from_value(str(text))[1] != value]
+                    remaining = [
+                        text
+                        for text in entries
+                        if ref_item.get_stringwithabsolutepathes(
+                            split_destitem_from_value(str(text))[1], 'sh.', '(', attr_name
+                        )
+                        != value
+                    ]
                     if remaining:
                         config[attr_name] = remaining
                     else:

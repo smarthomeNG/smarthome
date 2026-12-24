@@ -23,7 +23,7 @@
 #########################################################################
 
 from __future__ import annotations  # noqa: I001
-from typing import Any
+from typing import Any, Literal
 
 import logging
 import datetime
@@ -360,7 +360,6 @@ class Item:
         # Cache
         #############################################################
         if self._cache:
-            self._cache = os.path.join(self._sh._cache_dir, self._path)
             try:
                 cache_time, self._value = cache_read(self._cache, self.shtime.tzinfo())
                 self._value = self.cast(self._value)
@@ -459,7 +458,7 @@ class Item:
         self._autotimer_value = None
         self._cycle_time = None
         self._cycle_value = None
-        self._cache = False
+        self._cache: str | Literal[False] = False
         self.cast = cast_bool
         self.conf = {}
         self._base_text = {}
@@ -729,6 +728,9 @@ class Item:
 
         # after the metadata check: 'instance' is a core attribute, not a plugin attribute
         apply_effective_instance(self, config)
+
+        if self._cache:
+            self._cache = os.path.join(self._sh._cache_dir, self._path)
 
         self.property.init_dynamic_properties()
 

@@ -23,6 +23,7 @@ common.register_shng_log_levels()
 import lib.item.item
 import lib.item.items
 import lib.plugin
+from lib.item.helpers import cache_read
 from lib.item.items import Items
 from tests.mock.core import MockSmartHome
 
@@ -552,3 +553,53 @@ class TestEditItemPersists(unittest.TestCase):
         data = self._read_file('created')
         self.assertIn('child', data['parent'])
         self.assertEqual(data['parent']['child']['type'], 'str')
+
+
+class TestEditItemCache(unittest.TestCase):
+    """The cache file of an item with ``cache: true`` stays in use after an edit."""
+
+    def setUp(self):
+        self.sh = _make_sh()
+        self.addCleanup(_reset)
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.sh._cache_dir = os.path.join(tmpdir.name, '')
+
+    def _cached(self, item):
+        return cache_read(os.path.join(self.sh._cache_dir, item.property.path), item.shtime.tzinfo())[1]
+
+    def _cache_files(self):
+        return os.listdir(self.sh._cache_dir)
+
+    def test_value_set_after_an_edit_is_cached(self):
+        item = self.sh.items.create_item('target', {'type': 'num', 'cache': True}, persist=False)
+
+        self.sh.items.edit_item(item, {'type': 'num', 'cache': True, 'remark': 'edited'})
+        item(7)
+
+        self.assertEqual(7, self._cached(item))
+
+    def test_edit_that_adds_cache_stores_the_current_value(self):
+        item = self.sh.items.create_item('target', {'type': 'num'}, persist=False)
+        item(5)
+
+        self.sh.items.edit_item(item, {'type': 'num', 'cache': True})
+
+        self.assertEqual(5, self._cached(item))
+
+    def test_edit_that_removes_cache_stops_writing(self):
+        item = self.sh.items.create_item('target', {'type': 'num', 'cache': True}, persist=False)
+        item(5)
+
+        self.sh.items.edit_item(item, {'type': 'num'})
+        item(6)
+
+        self.assertEqual(5, self._cached(item))
+
+    def test_renamed_after_an_edit(self):
+        item = self.sh.items.create_item('target', {'type': 'num', 'cache': True}, persist=False)
+        self.sh.items.edit_item(item, {'type': 'num', 'cache': True, 'remark': 'edited'})
+
+        self.sh.items.rename_item(item, 'renamed')
+
+        self.assertEqual(['renamed'], self._cache_files())

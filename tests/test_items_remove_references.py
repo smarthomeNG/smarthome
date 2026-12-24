@@ -94,6 +94,16 @@ class TestRemoveReferencesOnChangeForms(_PersistedBase):
         self.assertEqual(['target = 5', 'other = 5'], on_change)
         self.assertEqual({'removed': [], 'skipped_ambiguous': [('source', 'on_change', 'target')]}, result)
 
+    def test_relative_reference(self):
+        self.sh.items.create_item(
+            'source', {'type': 'num', 'on_change': ['sh..child()', 'sh.source() + 1'], 'child': {'type': 'num'}}
+        )
+
+        result = self.sh.items.remove_references('source.child')
+
+        self.assertEqual({'removed': [('source', ['on_change'])], 'skipped_ambiguous': []}, result)
+        self.assertEqual(['sh.source() + 1'], self._read_file('created')['source']['on_change'])
+
     def test_ambiguous_plain_string_is_left_alone(self):
         result, on_change = self._remove('sh.target() + sh.other()')
         self.assertEqual('sh.target() + sh.other()', on_change)
@@ -123,6 +133,30 @@ class TestRemoveReferencesStripsEvalTriggerKey(_PersistedBase):
         data = self._read_file('created')['source']
         self.assertNotIn('eval_trigger', data)
         self.assertNotIn('trigger', data)
+
+
+class TestRemoveReferencesStripsRelativeTriggers(_PersistedBase):
+    def test_child_is_dropped_from_relative_triggers_and_from_the_magic_eval(self):
+        children = {name: {'type': 'num', 'value': value} for name, value in (('a', 1), ('b', 2), ('c', 4))}
+        source = self.sh.items.create_item(
+            'source', {'type': 'num', 'eval': 'sum', 'eval_trigger': ['.a', '.b', '.c'], **children}
+        )
+
+        result = self.sh.items.remove_references('source.b')
+
+        self.assertIn(('source', ['trigger']), result['removed'])
+        self.assertEqual(['.a', '.c'], self._read_file('created')['source']['eval_trigger'])
+        self.assertEqual(['source.a', 'source.c'], source._trigger)
+        self.assertNotIn('source.b', source._eval)
+
+    def test_single_relative_trigger_drops_the_key(self):
+        self.sh.items.create_item(
+            'source', {'type': 'num', 'eval': '2', 'eval_trigger': '.child', 'child': {'type': 'num'}}
+        )
+
+        self.sh.items.remove_references('source.child')
+
+        self.assertNotIn('eval_trigger', self._read_file('created')['source'])
 
 
 class TestRemoveReferencesClearsHysteresisInput(_PersistedBase):
