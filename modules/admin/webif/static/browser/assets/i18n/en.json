@@ -75,6 +75,8 @@
     "DB_NATIVE_RETENTION": "Native retention active"
   },
   "SYSTEM": {
+    "SAVE_FAILED": "The settings could not be saved.",
+    "SAVE_FAILED_NO_REASON": "The SmartHomeNG log may show why.",
     "SYSTEMINFO": "Systeminfo",
     "CHARTS": "Resource Charts",
     "PYPI CHECK": "PyPI Check",
@@ -299,6 +301,7 @@
     "ACTIONS": "Actions",
     "PATH": "Item Path",
     "NAME": "Item Name",
+    "DISPLAY_NAME": "Display name",
     "DESCRIPTION": "Description",
     "REMARK": "Remark",
     "TYPE": "Datatype",

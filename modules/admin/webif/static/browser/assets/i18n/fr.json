@@ -75,6 +75,8 @@
     "DB_NATIVE_RETENTION": "Rétention native active"
   },
   "SYSTEM": {
+    "SAVE_FAILED": "La configuration n'a pas pu être enregistrée.",
+    "SAVE_FAILED_NO_REASON": "Le journal de SmartHomeNG peut en indiquer la raison.",
     "SYSTEMINFO": "Propriétés du système",
     "CHARTS": "Utilisation des ressources",
     "PYPI CHECK": "PyPI Check",
@@ -292,6 +294,7 @@
     "ACTIONS": "Actions",
     "PATH": "Chemin de l'objet",
     "NAME": "Nom de l'objet",
+    "DISPLAY_NAME": "Nom affiché",
     "DESCRIPTION": "Description",
     "REMARK": "Remarque",
     "TYPE": "Type de donnée",
