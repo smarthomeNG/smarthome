@@ -25,6 +25,8 @@ import re
 import sys
 import subprocess
 import datetime
+import functools
+from typing import NamedTuple
 
 sys.path.append('..')
 
@@ -141,60 +143,72 @@ shNG_branch = 'develop'
 shNG_releasedate = '25. November 2026'
 
 # ---------------------------------------------------------------------------------
-FileBASE = None
+BASE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
-def _get_git_data(sub='', printout=False):
-    global FileBASE
-    if FileBASE is None:
-        FileBASE = os.path.sep.join(os.path.realpath(__file__).split(os.path.sep)[:-2])
-    BASE = FileBASE
-    if sub != '':
-        BASE = os.path.join(FileBASE, sub)
-    commit = '0'
-    branch = 'manual'
-    describe = ''
-    commit_short = ''
-    if BASE is not None:
-        try:
-            # git -C <path> runs against that repo without touching this
-            # process's cwd. A shared os.chdir() would be inherently unsafe
-            # here regardless of restoration, since concurrent CherryPy
-            # request threads could interleave; -C has no such race, each
-            # invocation is independent.
-            branch = (
-                subprocess.check_output(
-                    ['git', '-C', BASE, 'rev-parse', '--abbrev-ref', 'HEAD'], stderr=subprocess.STDOUT
-                )
-                .decode()
-                .strip('\n')
-            )
-            commit = (
-                subprocess.check_output(['git', '-C', BASE, 'rev-parse', 'HEAD'], stderr=subprocess.STDOUT)
-                .decode()
-                .strip('\n')
-            )
-            commit_short = (
-                subprocess.check_output(['git', '-C', BASE, 'rev-parse', '--short', 'HEAD'], stderr=subprocess.STDOUT)
-                .decode()
-                .strip('\n')
-            )
-            describe = (
-                subprocess.check_output(['git', '-C', BASE, 'describe', '--all'], stderr=subprocess.STDOUT)
-                .decode()
-                .strip('\n')
-            )
-        except Exception:
-            pass
-    if printout:
-        print()
-        print('_get_git_data: BASE={}'.format(BASE))
-        print('- describe: {}'.format(describe))
-        print('- commit_short : {}'.format(commit_short))
-        print('- commit .: {}'.format(commit))
-        print('- branch .: {}'.format(branch))
-        print()
-    return commit, commit_short, branch, describe
+class GitData(NamedTuple):
+    """
+    What git reports about a checkout
+
+    Without usable git data, ``error`` holds the reason, the commit fields are empty and ``branch`` is the branch
+    stored in the source code.
+    """
+
+    commit: str
+    commit_short: str
+    branch: str
+    describe: str
+    error: str = ''
+
+
+def _git(path: str, *args: str) -> str:
+    """
+    Run a git command in the repository at path
+
+    :return: output of the command
+    :raises OSError: git can not be executed
+    :raises subprocess.CalledProcessError: git reports an error, its message is in ``stderr``
+    """
+    # -C instead of os.chdir(): the cwd is shared by all threads of the process
+    return subprocess.run(['git', '-C', path, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _stored_branch(sub: str = '') -> str:
+    """Return the branch stored in the source code of the core (default) or of the plugins (``sub='plugins'``)"""
+    if sub == 'plugins' and plugin_vers is not None:
+        return getattr(plugin_vers, 'plugin_branch', lambda: shNG_branch)()
+    return shNG_branch
+
+
+def read_git_data(sub: str = '') -> GitData:
+    """
+    Read the git data of the checkout on disk, which can be newer than the running code
+
+    :param sub: subdirectory with its own repository ('plugins'), empty for the core
+    """
+    path = os.path.join(BASE, sub)
+    try:
+        return GitData(
+            commit=_git(path, 'rev-parse', 'HEAD'),
+            commit_short=_git(path, 'rev-parse', '--short', 'HEAD'),
+            branch=_git(path, 'rev-parse', '--abbrev-ref', 'HEAD'),
+            describe=_git(path, 'describe', '--all', '--always'),
+        )
+    except subprocess.CalledProcessError as e:
+        error = e.stderr.strip().partition('\n')[0] or str(e)
+    except OSError as e:
+        error = str(e)
+    return GitData(commit='', commit_short='', branch=_stored_branch(sub), describe='', error=error)
+
+
+@functools.cache
+def get_git_data(sub: str = '') -> GitData:
+    """
+    Return the git data of the running code: it is read once per process, at the first call
+
+    :param sub: subdirectory with its own repository ('plugins'), empty for the core
+    """
+    return read_git_data(sub)
 
 
 # ---------------------------------------------------------------------------------
@@ -219,12 +233,15 @@ def get_shng_plugins_version():
     return Version.format(Version.strip_build(get_plugins_version()))
 
 
+def _version_with_git_data(version: str, git_data: GitData) -> str:
+    """Append commit and branch to a version; a release without git data stays as it is"""
+    if git_data.error and git_data.branch == 'master':
+        return version
+    return build_version(version, git_data.commit_short, git_data.branch)
+
+
 def get_shng_version():
-    commit, commit_short, branch, describe = _get_git_data()
-    VERSION = get_shng_main_version()
-    if branch == 'manual':
-        return build_version(VERSION, 'manual', shNG_branch)
-    return build_version(VERSION, commit_short, branch)
+    return _version_with_git_data(get_shng_main_version(), get_git_data())
 
 
 def get_shng_version_date():
@@ -237,49 +254,35 @@ def get_shng_version_date():
 
 
 def get_shng_branch():
-    commit, commit_short, branch, describe = _get_git_data()
-    return branch
+    return get_git_data().branch
 
 
 def get_shng_description():
-    commit, commit_short, branch, describe = _get_git_data()
-    return describe
+    return get_git_data().describe
 
 
 def get_plugins_version():
-    commit, commit_short, branch, describe = _get_git_data('plugins')
-    VERSION = Version.format(get_shng_main_version())
     try:
-        PLUGINS_VERSION = plugin_vers.plugin_release()
+        version = plugin_vers.plugin_release()
     except AttributeError:
-        PLUGINS_VERSION = VERSION
-    try:
-        PLUGINS_SOURCE_BRANCH = plugin_vers.plugin_branch()
-    except AttributeError:
-        PLUGINS_SOURCE_BRANCH = ''
-
-    VERSION = Version.format(PLUGINS_VERSION)
-    if branch == 'manual':
-        return build_version(VERSION, 'manual', PLUGINS_SOURCE_BRANCH)
-    return build_version(VERSION, commit_short, branch)
+        version = get_shng_main_version()
+    return _version_with_git_data(Version.format(version), get_git_data('plugins'))
 
 
 def get_plugins_branch():
-    commit, commit_short, branch, describe = _get_git_data('plugins')
-    return branch
+    return get_git_data('plugins').branch
 
 
 def get_plugins_description():
-    commit, commit_short, branch, describe = _get_git_data('plugins')
-    return describe
+    return get_git_data('plugins').describe
 
 
 def get_shng_docversion():
-    commit, commit_short, branch, describe = _get_git_data()
-    VERSION = get_shng_main_version()
+    version = get_shng_main_version()
+    branch = get_shng_branch()
     if branch != 'master':
-        VERSION += ' ' + branch
-    return VERSION
+        version += ' ' + branch
+    return version
 
 
 if __name__ == '__main__':
@@ -288,11 +291,7 @@ if __name__ == '__main__':
     print()
     print('get_shng_version     :', get_shng_version())
     print(' - description       :', get_shng_description())
-    commit, commit_short, branch, describe = _get_git_data()
-    # print(" - get_shng_git      :", commit+'.'+branch)
     print()
     print('get_plugins_version  :', get_plugins_version())
     print(' - description       :', get_plugins_description())
-    commit, commit_short, branch, describe = _get_git_data('plugins')
-    # print(" - get_plugins_git   :", commit+'.'+branch)
     print()

@@ -115,7 +115,7 @@ if os.path.isfile(os.getcwd() + '/doc_version.flg'):
     describe = ''
 else:
     release = shngversion.get_shng_docversion()
-    commit, commit_short, branch, describe = shngversion._get_git_data()
+    commit, commit_short, branch, describe, _ = shngversion.get_git_data()
 if branch == 'master':
     release += ' (Stand ' + shngversion.get_shng_version_date() + ')'
     tags.add('master_branch')

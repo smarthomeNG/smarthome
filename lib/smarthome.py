@@ -459,6 +459,9 @@ class SmartHome(lib.pluginalias.PluginAliasMixin):
         if lib.utils.running_virtual():
             virtual_text = ' in virtual environment'
         self._logger_main.notice(f'--------------------   Init SmartHomeNG {self.version}   --------------------')
+        for name, sub in (('core', ''), ('plugins', 'plugins')):
+            if error := shngversion.get_git_data(sub).error:
+                self._logger_main.notice(f' - no git data for {name}: {error}')
         if logsetup is not True:
             self._logger_main.warning(f'Problem with logging config: {logsetup}')
         self._logger_main.notice(

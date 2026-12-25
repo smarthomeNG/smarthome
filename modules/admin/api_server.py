@@ -134,8 +134,8 @@ class ServerController(RESTResource):
         response['tzname'] = str(self.module.shtime.tzname())
         response['tznameST'] = str(self.module.shtime.tznameST())
         response['tznameDST'] = str(self.module.shtime.tznameDST())
-        response['core_branch'] = bin.shngversion.get_shng_branch()
-        response['plugins_branch'] = bin.shngversion.get_plugins_branch()
+        response['core_branch'] = bin.shngversion.read_git_data().branch
+        response['plugins_branch'] = bin.shngversion.read_git_data('plugins').branch
         response['websocket_host'] = self.module.websocket_host
         response['websocket_port'] = self.module.websocket_port
         response['log_chunksize'] = self.module.log_chunksize

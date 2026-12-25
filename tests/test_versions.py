@@ -20,9 +20,13 @@
 #########################################################################
 
 from . import common
+import importlib.util
 import os
+import re
+import subprocess
 import tempfile
 import unittest
+import unittest.mock
 import logging
 
 import bin.shngversion as shngversion
@@ -228,7 +232,7 @@ class TestVersionDisplay(unittest.TestCase):
         self.assertEqual(
             'v2.0.0+abc1234.feature-semver-x', shngversion.build_version('v2.0.0', 'abc1234', 'feature/semver_x')
         )
-        self.assertEqual('v2.0.0+manual', shngversion.build_version('v2.0.0', 'manual', ''))
+        self.assertEqual('v2.0.0+develop', shngversion.build_version('v2.0.0', '', 'develop'))
         self.assertEqual('v2.0.0', shngversion.build_version('v2.0.0'))
 
     def test_build_version_result_is_a_comparable_version(self):
@@ -245,6 +249,85 @@ class TestVersionDisplay(unittest.TestCase):
     def test_plugins_version_carries_build_metadata_but_the_release_label_does_not(self):
         self.assertEqual(Version.strip_build(shngversion.get_plugins_version()), shngversion.get_shng_plugins_version())
         self.assertNotIn('+', shngversion.get_shng_plugins_version())
+
+
+class TestVersionOfAnInstallation(unittest.TestCase):
+    """The version and branch reported by an installation outside of this checkout, with and without git."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = os.path.realpath(tmp.name)
+
+    def install(self, version: str, branch: str):
+        """Write an installation whose shngversion.py carries the given values and load that module."""
+        with open(shngversion.__file__, encoding='utf-8') as f:
+            source = f.read()
+        source = re.sub(r'^shNG_version = .*$', f"shNG_version = '{version}'", source, flags=re.MULTILINE)
+        source = re.sub(r'^shNG_branch = .*$', f"shNG_branch = '{branch}'", source, flags=re.MULTILINE)
+        path = os.path.join(self.base, 'bin', 'shngversion.py')
+        os.makedirs(os.path.dirname(path))
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(source)
+        spec = importlib.util.spec_from_file_location('shngversion_of_installation', path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def git(self, *args: str) -> str:
+        identity = ['-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false']
+        return subprocess.check_output(['git', '-C', self.base, *identity, *args], text=True).strip()
+
+    def commit(self) -> str:
+        """Create a commit and return its short hash."""
+        self.git('commit', '--quiet', '--no-verify', '--allow-empty', '-m', 'test')
+        return self.git('rev-parse', '--short', 'HEAD')
+
+    def test_release_without_git_reports_the_stored_version(self):
+        installed = self.install('2.0.0', 'master')
+        self.assertEqual('v2.0.0', installed.get_shng_version())
+        self.assertEqual('master', installed.get_shng_branch())
+        self.assertEqual('v2.0.0', installed.get_shng_docversion())
+
+    def test_development_version_without_git_names_the_stored_branch(self):
+        installed = self.install('2.1.0-dev.3', 'develop')
+        self.assertEqual('v2.1.0-dev.3+develop', installed.get_shng_version())
+        self.assertEqual('develop', installed.get_shng_branch())
+
+    def test_plugins_without_git_report_their_stored_branch(self):
+        installed = self.install('2.0.0', 'master')
+        self.assertEqual(installed.plugin_vers.plugin_branch(), installed.get_plugins_branch())
+        self.assertNotIn('manual', installed.get_plugins_version())
+
+    def test_version_names_commit_and_branch_of_the_checkout(self):
+        self.git('init', '--quiet', '-b', 'feature')
+        commit = self.commit()
+        installed = self.install('2.1.0-dev.3', 'develop')
+        self.assertEqual(f'v2.1.0-dev.3+{commit}.feature', installed.get_shng_version())
+        self.assertEqual('', installed.get_git_data().error)
+
+    def test_version_keeps_naming_the_running_code_after_the_checkout_moved_on(self):
+        self.git('init', '--quiet', '-b', 'develop')
+        self.commit()
+        installed = self.install('2.1.0-dev.3', 'develop')
+        running = installed.get_shng_version()
+        self.git('checkout', '--quiet', '-b', 'other')
+        on_disk = self.commit()
+        self.assertEqual(running, installed.get_shng_version())
+        self.assertEqual('develop', installed.get_shng_branch())
+        self.assertEqual((on_disk, 'other'), installed.read_git_data()[1:3])
+
+    def test_missing_repository_is_reported_as_the_reason(self):
+        self.assertIn('not a git repository', self.install('2.0.0', 'master').get_git_data().error)
+
+    def test_missing_git_program_falls_back_to_the_stored_version(self):
+        self.git('init', '--quiet', '-b', 'develop')
+        self.commit()
+        installed = self.install('2.0.0', 'master')
+        with unittest.mock.patch.dict(os.environ, {'PATH': self.base}):
+            self.assertEqual('v2.0.0', installed.get_shng_version())
+        self.assertIn('git', installed.get_git_data().error)
 
 
 class TestShngVersionGate(unittest.TestCase):
@@ -278,7 +361,7 @@ class TestShngVersionGate(unittest.TestCase):
 
 class TestGetGitDataDoesNotChangeCwd(unittest.TestCase):
     """
-    _get_git_data() must run 'git' scoped to either the core repo or the
+    read_git_data() must run 'git' scoped to either the core repo or the
     plugins/ repo (a separate nested .git root) via 'git -C <path>', not
     os.chdir(BASE) - the process's cwd must never change no matter how many
     times or in what order core/plugins git data is fetched.
@@ -286,18 +369,18 @@ class TestGetGitDataDoesNotChangeCwd(unittest.TestCase):
 
     def test_single_core_call_leaves_cwd_unchanged(self):
         before = os.getcwd()
-        shngversion._get_git_data()
+        shngversion.read_git_data()
         self.assertEqual(before, os.getcwd())
 
     def test_single_plugins_call_leaves_cwd_unchanged(self):
         before = os.getcwd()
-        shngversion._get_git_data('plugins')
+        shngversion.read_git_data('plugins')
         self.assertEqual(before, os.getcwd())
 
     def test_plugins_call_does_not_leak_into_a_later_core_call(self):
         before = os.getcwd()
-        shngversion._get_git_data('plugins')
-        shngversion._get_git_data()
+        shngversion.read_git_data('plugins')
+        shngversion.read_git_data()
         self.assertEqual(before, os.getcwd())
 
 
