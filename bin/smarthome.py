@@ -198,7 +198,9 @@ shpypi = Shpypi.get_instance()
 if shpypi is None:
     shpypi = Shpypi(base=BASE, version=VERSION)
 
-core_reqs = shpypi.test_core_requirements(logging=False, pip3_command=args.pip3_command)
+core_reqs = 1  # an import neither installs packages nor restarts SmartHomeNG
+if __name__ == '__main__':
+    core_reqs = shpypi.test_core_requirements(logging=False, pip3_command=args.pip3_command)
 if core_reqs == 0:
     print('Starting SmartHomeNG again...')
     # if started with parameter to stay in foreground, don't fork
