@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>1-Wire</title>
+  <path fill="#d9730d" d="M16 28H76V228H16A16 16 0 0 1 0 212V44A16 16 0 0 1 16 28Z"/>
+  <path fill="#1f5fa8" d="M76 28H240A16 16 0 0 1 256 44V212A16 16 0 0 1 240 228H76Z"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(24 86) scale(1)" stroke-width="15.0" d="M0 20L22 0V84"/>
+    <path transform="translate(94 122) scale(1)" stroke-width="11.0" d="M0 0L11 48L22 10L33 48L44 0"/>
+    <path transform="translate(158 122) scale(1)" stroke-width="11.0" d="M0 0V48M0 -21V-20"/>
+    <path transform="translate(178 122) scale(1)" stroke-width="11.0" d="M0 48V0M0 20C2 6 10 0 20 2"/>
+    <path transform="translate(206 122) scale(0.9)" stroke-width="12.22" d="M1 25H39C39 8 31 0 20 0C8 0 0 10 0 24C0 39 9 48 21 48C29 48 34 45 38 40"/>
+  </g>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>eBUS</title>
+  <path fill="#e0a100" d="M16 28H76V228H16A16 16 0 0 1 0 212V44A16 16 0 0 1 16 28Z"/>
+  <path fill="#2b7a4b" d="M76 28H240A16 16 0 0 1 256 44V212A16 16 0 0 1 240 228H76Z"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(15 107) scale(1.15)" stroke-width="11.3" d="M1 25H39C39 8 31 0 20 0C8 0 0 10 0 24C0 39 9 48 21 48C29 48 34 45 38 40"/>
+    <path transform="translate(94 93) scale(0.96)" stroke-width="13.54" d="M0 0V72H20C46 72 46 34 20 34H0M0 0H18C40 0 40 34 18 34"/>
+    <path transform="translate(146 93) scale(0.96)" stroke-width="13.54" d="M0 0V46C0 80 40 80 40 46V0"/>
+    <path transform="translate(201 93) scale(0.94)" stroke-width="13.83" d="M35 11C29 -4 1 -4 1 17C1 41 37 30 37 54C37 77 5 77 0 59"/>
+  </g>
+</svg>
