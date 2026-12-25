@@ -36,6 +36,7 @@ circular import. The compat value split_duration_value_string returns is
 intentionally discarded by both - unused further in parsing.
 """
 
+import inspect
 import logging
 
 from lib.constants import (
@@ -58,6 +59,8 @@ logger = logging.getLogger('lib.item')
 # it at item-construction time, before the item's type has been resolved.
 RESERVED_ITEM_NAMES = {'get'}
 
+_MISSING = object()
+
 
 def check_item_name_collision(sh, objects_to_check, leaf_attr, path):
     """
@@ -68,10 +71,10 @@ def check_item_name_collision(sh, objects_to_check, leaf_attr, path):
     (both get the item set as an attribute on construction, see
     Items._construct_and_link()) — or with RESERVED_ITEM_NAMES.
 
-    An item shadowing a plugin instance bound onto ``sh`` (e.g. ``sh.arduino``
-    set by a plugin with instance name ``arduino``) is not treated as a
-    collision: plugins are only ever bound onto ``sh`` as a legacy
-    convenience (see lib/plugin.py), not because anything depends on the
+    An item shadowing a plugin available as ``sh.<section>`` (e.g.
+    ``sh.arduino`` for the plugin section ``arduino``) is not treated as a
+    collision: that access is only a deprecated alias
+    (see lib/pluginalias.py), not because anything depends on the
     item tree staying clear of those names, so flagging it would block
     item names a user could otherwise reasonably choose.
 
@@ -95,11 +98,11 @@ def check_item_name_collision(sh, objects_to_check, leaf_attr, path):
     """
 
     def _is_real_collision(obj):
-        if not hasattr(obj, leaf_attr):
-            return False
-        if obj is sh and isinstance(getattr(obj, leaf_attr), SmartPlugin):
-            return False
-        return True
+        if obj is not sh:
+            return hasattr(obj, leaf_attr)
+        # static lookup, hasattr() would resolve the deprecated plugin alias and log a warning
+        attr = inspect.getattr_static(sh, leaf_attr, _MISSING)
+        return attr is not _MISSING and not isinstance(attr, SmartPlugin)
 
     collision = leaf_attr in RESERVED_ITEM_NAMES or any(_is_real_collision(obj) for obj in objects_to_check)
     if not collision:

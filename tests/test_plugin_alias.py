@@ -66,6 +66,13 @@ class TestPluginAlias(unittest.TestCase):
         with self.assertNoLogs('lib.pluginalias', 'WARNING'):
             self.assertEqual('item', self.sh.myplugin)
 
+    def test_creating_an_item_named_like_the_plugin_is_not_reported(self):
+        items = self.sh.items
+        assert items is not None
+        with self.assertNoLogs('lib.pluginalias', 'WARNING'):
+            item = items.create_item('myplugin', {'type': 'bool'}, persist=False)
+        self.assertIsNotNone(item)
+
     def test_unloaded_plugin_has_no_alias(self):
         with self.assertNoLogs('lib.pluginalias', 'WARNING'):
             self.assertTrue(self.plugins.unload_plugin('myplugin'))
