@@ -961,6 +961,28 @@ class TestDbQueryPyformat(unittest.TestCase, DbQueryBaseTests):
         self.assertEqual('SELECT * FROM TABLE WHERE ID = %s AND Name = %s', args[0])
 
 
+class TestDbTranslation(unittest.TestCase, TestDbBase):
+    def test_a_statement_with_very_many_parameters_is_translated_quickly(self):
+        # rebuilding the statement for each parameter takes about ten seconds here
+        database = self.db(paramstyle='qmark', format_input='named')
+        names = [f'p{n}' for n in range(100_000)]
+        stmt = 'SELECT ' + ', '.join(f':{name}' for name in names)
+
+        started = time.perf_counter()
+        prepared = database._prepare(stmt, dict(zip(names, range(len(names)))))
+
+        self.assertLess(time.perf_counter() - started, 2)
+        self.assertEqual(('SELECT ' + ', '.join('?' * len(names)), list(range(len(names)))), prepared)
+
+    def test_each_placeholder_is_replaced_where_it_stands(self):
+        database = self.db(paramstyle='numeric', format_input='named')
+
+        # the first placeholder becomes ':1', which reads like the second one
+        prepared = database._prepare('SELECT :b, :1', {'b': 'x', '1': 'y'})
+
+        self.assertEqual(('SELECT :1, :2', ['x', 'y']), prepared)
+
+
 class TestDbLiteralPercentEscaping(unittest.TestCase, TestDbBase):
     # pymysql (paramstyle 'pyformat') substitutes parameters via Python's
     # own '%' string formatting (query % args) - a literal '%' anywhere in

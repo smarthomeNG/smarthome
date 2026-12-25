@@ -29,6 +29,7 @@ import collections
 import re
 import contextlib
 import importlib
+import itertools
 
 from typing import OrderedDict
 
@@ -1266,20 +1267,20 @@ class Database:
         if input_token is None or output_token is None:
             return (stmt, params)
 
-        cnt = 1
+        numbers = itertools.count(1)
         param_result = collections.OrderedDict()
+
+        def convert(*groups):
+            """Output placeholder for the next parameter, matched with *groups*"""
+            args = [next(numbers), *groups]
+            param_result[output_name.format(*args)] = params[input_name.format(*args)]
+            return output_token.format(*args)
+
+        # one pass over the statement, rebuilding it per parameter takes quadratic time
         if isinstance(input_token, str):
-            while input_token in stmt:
-                stmt = stmt.replace(input_token, output_token.format(cnt), 1)
-                args = [cnt]
-                param_result[output_name.format(*args)] = params[input_name.format(*args)]
-                cnt = cnt + 1
+            first, *others = stmt.split(input_token)
+            stmt = first + ''.join(convert() + part for part in others)
         else:
-            for match in input_token.finditer(stmt):
-                args = [cnt]
-                args.extend(match.groups())
-                stmt = stmt.replace(match.group(0), output_token.format(*args), 1)
-                param_result[output_name.format(*args)] = params[input_name.format(*args)]
-                cnt = cnt + 1
+            stmt = input_token.sub(lambda match: convert(*match.groups()), stmt)
 
         return (stmt, param_result)
