@@ -65,7 +65,7 @@ def repository(tmp_path_factory) -> str:
         git('add', '-A')
         git('commit', '-qm', tag)
         git('tag', tag)
-    return f'git+file://{repo}'
+    return f'git+file://localhost{repo}'  # older pip rejects a URL without host
 
 
 class Installation:
