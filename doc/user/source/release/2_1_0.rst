@@ -186,3 +186,218 @@ der ``etc/plugin.yaml`` müssen entfernt werden:
     * db_migrate masks passwords in its output
     * postinstall no longer adds the current directory to ``PATH``. In existing installations, remove ``:.`` at the end
       of the ``PATH`` line below ``# shng-additions`` in ``~/.bashrc``
+
+
+|
+
+Änderungen bei Plugins
+======================
+
+.. _releasenotes_2_1_0_plugins_update:
+
+Notwendige Anpassungen
+----------------------
+
+* **snmp**: Das Plugin wurde überarbeitet und ist nicht vollständig kompatibel mit der bisherigen Version:
+
+  * Die Werte ``mac-adress`` und ``ip-adress`` des Attributs ``snmp_prop`` heißen jetzt ``mac-address`` und
+    ``ip-address``. Items mit der alten Schreibweise müssen angepasst werden
+  * Der Parameter ``snmp_host`` ist ein Pflichtparameter
+  * ``snmp_prop: error-state`` liefert die Namen der gemeldeten Fehler statt der Position des ersten Fehlerbits
+  * Das Plugin benötigt die Python-Pakete ``puresnmp`` ab Version 2.0.2 und ``puresnmp-crypto``
+
+* **traffic**: Das Plugin nutzt die Google Routes API statt der Directions API. Der API-Key muss im Google-Cloud-Projekt
+  für die Routes API freigegeben werden. ``get_route_info()`` liefert weiterhin dieselben Schlüssel, ``start_address``
+  und ``end_address`` enthalten aber Start und Ziel so, wie sie angegeben wurden
+
+* **vacations**: Die Ferien kommen von der Deutsche Schulferien API, das Python-Paket ``ferien-api`` wird nicht mehr
+  benötigt. Logiken, die das Ergebnis von ``get_vacation()`` auswerten, müssen angepasst werden: das Attribut
+  ``state_code`` heißt jetzt ``province_code``
+
+* **alexarc4shng**:
+
+  * Das Plugin benötigt zusätzlich das Python-Paket ``alexapy``
+  * ``get_last_alexa()`` und die Anzeige der Alexa-Listen im Web Interface benötigen eine Anmeldung mit Benutzername und
+    Passwort über das Plugin, ein importiertes Cookie reicht dafür nicht aus. Ohne diese Anmeldung oder bei Fehlern löst
+    ``get_last_alexa()`` einen ``RuntimeError`` aus, Logiken müssen ihn abfangen
+  * ``TuneInNew`` spielt nicht mehr den fest in der Vorlage hinterlegten Sender, sondern sucht den Sender, dessen Name als
+    Wert angegeben ist. Für Stations-IDs gibt es weiterhin ``StartTuneInStation``
+
+* **db_addon**: Items, deren ``db_addon_params`` nicht ausgewertet werden können, werden mit einer Warnung ignoriert.
+  Bisher wurden für sie ohne Hinweis die Standardwerte verwendet
+
+* **cardata** (nur für Nutzer des develop Branches): Das Plugin hieß dort zunächst ``bmw_cardata``, in einem Release war
+  es unter diesem Namen nicht enthalten. Wer es bereits nutzt, muss Folgendes ändern:
+
+  * in der ``etc/plugin.yaml``: ``plugin_name: bmw_cardata`` in ``plugin_name: cardata``
+  * in den Items: das Struct ``bmw_cardata.vehicle`` in ``cardata.vehicle``, das Attribut ``bmw_cardata`` in ``cardata``
+    und die Attribute ``bmw_cardata_description_de``, ``_en`` und ``_fr`` in ``cardata_description_de``, ``_en`` und
+    ``_fr``
+  * ein eigener Logger ``plugins.bmw_cardata`` heißt jetzt ``plugins.cardata``
+  * Der Zugriff muss bei BMW erneut freigegeben werden. Die alte Datei ``var/plugin_data/bmw_cardata/tokens.json`` wird
+    nicht übernommen, sie enthält weiterhin ein Zugangstoken
+
+* **Alte Plugin-Versionen**: Die folgenden Versionen, die SmartHomeNG ab 2.0 nicht laden kann, wurden entfernt. Wer eine
+  davon mit ``plugin_version`` in der ``etc/plugin.yaml`` konfiguriert hat, muss diesen Eintrag entfernen: avm 1.6.8,
+  dmx 1.4.0, ebus 1.0.1, hue 1.1.83, kathrein 1.4.0, milight 1.3.0, roomba 1.4.0, rrd 1.0.0 und 1.6.3, solarlog 1.4.0
+
+
+Allgemein
+---------
+
+* new parameter ``pause_item`` for asterisk, buderus, byd_bat, casambi_bt, deebot, hue3, jsonread, jvcproj, kathrein,
+  matter, mpd, resol, smartmeter, snmp, solarforecast, traffic, withings_health, wol and yamahayxc: while the item is
+  ``True``, the plugin is stopped
+* matter, mcp and ws4smartvisu need SmartHomeNG 2.1
+* avm, sonos: support lxml 6 on Python 3.14
+* the documentation and the examples of the plugins use ``sh.plugins.<section>`` instead of ``sh.<section>``
+
+
+.. _releasenotes_2_1_0_neue_plugins:
+
+Neue Plugins
+------------
+
+Für Details zu den neuen Plugins, bitte die Dokumentation des jeweiligen Plugins unter
+http://www.smarthomeng.de/user/plugins_all.html konsultieren.
+
+* bark: Push-Benachrichtigungen an die iOS-App Bark über einen eigenen oder öffentlichen Bark-Server. Die Dokumentation
+  beschreibt den Umstieg vom prowl Plugin
+* cardata: Fahrzeugdaten von BMW über den CarData-Stream (nur lesend), mit Item-Struct. Voraussetzung ist ein
+  CarData-Zugang im BMW-Portal
+* fronius: Auslesen von Solarwechselrichtern Fronius Symo GEN24 (Leistungen, Ladezustand der Batterie, Tagesenergie). Für
+  die Tagesenergie wird das database Plugin benötigt
+* mcp: MCP-Server (Model Context Protocol), über den KI-Agenten Items lesen, auf Änderungen warten und Diagnosedaten
+  abfragen können. Der Zugriff erfordert ein Token. Items sind nur sichtbar oder schreibbar, wenn sie dafür freigegeben
+  sind, in der Voreinstellung ist der Server nur lokal erreichbar
+
+* modbus: Lesen und Schreiben von Modbus-Registern über TCP und RTU, Nachfolger von modbus_tcp
+
+  * Geräteprofile als Item-Structs für E3/DC S10, Huawei, Kostal Plenticore und Smart Energy Meter, Systemair und
+    Pluggit AP310, als Export auch für Samson TROVIS 557x
+  * Geräte mit SunSpec-Schnittstelle werden über Namen statt Registernummern angesprochen. Das Web Interface listet ihre
+    Werte auf und exportiert sie als Item-Struct
+  * Für den Umstieg von modbus_tcp genügt ``plugin_name: modbus``, Attribute und Parameter sind dieselben. Structs
+    heißen ``modbus.huawei...`` statt ``modbus_tcp.huawei...``. Unterschiede und der Umstieg von kostalmodbus,
+    ksemmodbus, pluggit, systemair und trovis557x sind in der Dokumentation beschrieben
+
+* openmeteo: Wetterdaten und Vorhersagen von Open-Meteo (aktuell, stündlich und täglich), ohne API-Key, mit Item-Struct
+* ws4smartvisu: Webserver für die smartVISU, ein Apache oder nginx ist damit nicht nötig. Voraussetzung ist ``php-cgi``.
+  Es gibt keine Anmeldung, der Port darf deshalb nicht aus dem Internet erreichbar sein
+
+
+.. _releasenotes_2_1_0_updates_plugins:
+
+Plugin Updates
+--------------
+
+Für Details zu den Änderungen an den einzelnen Plugins, bitte die Dokumentation des jeweiligen Plugins unter
+http://www.smarthomeng.de/user/plugins_all.html konsultieren.
+
+* alexa4p3:
+
+  * new actions for volume and mute, channels, inputs, modes, toggles and motion detectors
+  * ``ReportBatteryLevel`` and ``ReportPower`` report a charge level and a power reading to Alexa, preset
+    ``garage_door`` for garage doors
+  * requests for unknown devices are answered with an error Alexa understands
+  * web interface: overview of all actions with their attributes, more test directives
+
+* alexarc4shng (see :ref:`Notwendige Anpassungen <releasenotes_2_1_0_plugins_update>`):
+
+  * login via AlexaPy, a failed login keeps the existing session
+  * new commands ``Next``, ``Previous`` and ``Stop``
+  * ``VolumeAdj`` changes the current volume of the Echo step by step, also in the test of the web interface
+  * all item references ``#item.path/#`` in a text are replaced, not only the first one
+  * the web interface shows all Alexa lists, including custom ones
+
+* avm:
+
+  * new data types ``wan_ip_v6``, ``device_vpn`` and ``device_connection_location``. With ``avm_vpn_hostname`` a device
+    connected via VPN counts as present
+  * fixes for the call duration, reconnecting on connections without PPP, wake on LAN, ``get_phone_name()`` and the
+    remaining guest wifi time after switching it on
+
+* database:
+
+  * a no-data gap ends when the device reports again, even with an unchanged value. An open gap continues after a restart
+  * the duty cycle on SQLite is a fraction, not an integer
+  * ``countall`` is no longer treated as ``count``
+  * cancelling a logic no longer loses buffered values
+  * TimescaleDB: items without raw data are answered from the aggregates, numbers are returned as float
+
+* db_addon:
+
+  * works with PostgreSQL. With native retention of TimescaleDB, meter readings come from the aggregates
+  * the ``serie_minmax_*`` and ``serie_tagesmittelwert_*`` items get values
+  * ``db_addon_ignore_value: 0`` is applied, several value filters are combined to the strictest one
+  * ``year=current`` and ``variant`` in ``db_addon_params`` are applied
+  * two-step calculations (e.g. Kälte-, Wärme- and Grünlandtemperatursumme, Heiztage, Vegetationstage) use the result
+    of the first step. Only January and February are weighted in the Grünlandtemperatursumme. **Results may differ from
+    earlier ones**
+  * the public functions return values for items at 0, ``fetch_log()`` returns data up to today
+  * the series of Wärmesumme and Kältesumme are not implemented yet, their items get no value
+
+* dlms: ``dlms_obis_code`` may have fewer than four parts
+* garminconnect: newer garminconnect package
+* knx: texts (DPT 16) no longer lose zeros at the end and no longer contain padding characters
+* kodi: subtitles can be switched off
+
+* matter:
+
+  * items for the availability (``matter.online``) and the radio link (``matter_link``, ``matter.link_quality``) of a
+    device. The structs ``switch``, ``contact``, ``temperature_sensor`` and ``humidity_sensor`` have an ``online`` item
+  * ``bridge_product_id`` for the pairing with Google Home, which is described in the documentation
+  * the dashboard of matter-server can be made available in the LAN with ``server_sidecar_listen_address``. It has no
+    login
+  * the web interface shows the state of matter-server and Bluetooth and can restart matter-server
+
+* mieleathome: timeout and log message for failed token requests
+* neato: adapted to the changed Vorwerk backend
+* piratewthr: handle responses without ``flags`` and server errors
+
+* shelly:
+
+  * support for Shelly Plus Smoke (struct ``shelly.shellyplussmoke``)
+  * Shelly Flood: flood and rain mode from the info messages, ``rain_sensor`` item in the struct
+  * changed sensor items are no longer sent to the device
+
+* smartvisu: passes the names from the ``config.ini`` of smartVISU to the websocket module, so that it accepts them. This
+  needs the parameter ``smartvisu_dir``
+
+* snmp (see :ref:`Notwendige Anpassungen <releasenotes_2_1_0_plugins_update>`):
+
+  * SNMPv3 with authentication and encryption
+  * structs for the system data of a device, for printers and for Brother printers
+  * ``snmp_status: reachable`` shows whether the device answers
+  * ``sysUpTime`` is converted to seconds, texts are read as UTF-8
+  * the web interface queries any OID of the device
+
+* sonos:
+
+  * event subscriptions are renewed and restored, an error in an event no longer stops the reception
+  * the web interface works if a speaker is not reachable
+  * the TTS web service works again after restarting the plugin
+  * update to SoCo 0.33.2
+
+* tankerkoenig: fixes for the station details and opening times
+
+* tasmota:
+
+  * ``rf_key`` items receive values, ``rf_send``, ``zb_forget`` and ``zb_ping`` are sent
+  * dimmer, color temperature and white with the value 0 reach their items, the Wi-Fi signal is stored
+  * float values of num items (e.g. from a slider) are sent for ``white``, ``ct`` and ``rf_key_send``
+  * device data is read completely from the status messages, also for devices not known before
+  * a Zigbee bridge that was offline is still recognized
+
+* traffic (see :ref:`Notwendige Anpassungen <releasenotes_2_1_0_plugins_update>`):
+
+  * routes can be defined at items, without a logic, with the struct ``traffic.route``
+  * travel time with and without traffic, delay, distance and driving instructions as items
+  * the web interface lists the routes and tests any route
+
+* uzsu: holiday mode ``restrict``, switches only if a selected day is also a holiday
+* vacations: the web interface can filter by year and highlights the current vacation
+* vicare: shorter log message on server errors
+* viessmann: divided values keep their decimals. Items that used to receive integers may get decimals
+* zigbee2mqtt: deleted items are removed completely, the state of the bridge is shown on the services page of the admin
+  interface
