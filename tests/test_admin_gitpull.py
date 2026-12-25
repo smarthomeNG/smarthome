@@ -3,6 +3,8 @@ Tests for modules/admin/gitpull.py - the git logic behind shngadmin's "pull core
 pull all" buttons (PUT /api/server/pull_*). All tests run real git against throwaway repositories.
 """
 
+import os
+
 from modules.admin.gitpull import check_repo, has_upstream, pull_all, pull_repo
 
 from .git_fixtures import GitTestCase, RepoPair, commit_file, git
@@ -79,6 +81,15 @@ class TestCheckRepo(GitTestCase):
 
         self.assertEqual((check['state'], check['behind']), ('blocked', 1))
         self.assertIn('f.txt', check['text'])
+
+    def test_touched_file_with_unchanged_content_is_not_blocked(self):
+        pair = RepoPair(self.root, 'core')
+        pair.push_upstream_commit()
+        os.utime(pair.clone / 'f.txt', (1, 1))
+
+        check = check_repo('core', pair.clone)
+
+        self.assertEqual((check['state'], check['text']), ('behind', ''))
 
     def test_untracked_file_in_the_way_of_the_pull_is_blocked(self):
         pair = RepoPair(self.root, 'core')

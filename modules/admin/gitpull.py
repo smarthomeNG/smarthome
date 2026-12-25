@@ -97,7 +97,8 @@ def has_upstream(path: Path) -> bool:
 def check_repo(name: str, path: Path, timeout: float = 60) -> RepoCheck:
     """
     Fetches the upstream of the checked-out branch of the repository at path and reports how the
-    branch stands against it. Only remote-tracking refs change, never the working tree.
+    branch stands against it. Only remote-tracking refs and the file timestamps in git's index change,
+    never the working tree.
 
     'blocked' means the branch is behind, but a local change (tracked or untracked) is in the way
     of the fast-forward; git's complaint is in the text.
@@ -123,6 +124,8 @@ def check_repo(name: str, path: Path, timeout: float = 60) -> RepoCheck:
     if ahead and behind:
         return result('diverged', behind, ahead, 'the checked-out branch has diverged from its upstream')
     if behind:
+        # read-tree takes a touched file for a changed one unless the index is refreshed
+        _git(path, 'update-index', '-q', '--refresh')
         # dry-run two-tree merge: fails like the real fast-forward would on local changes in its way
         ok, text = _git(path, 'read-tree', '-m', '-u', '-n', 'HEAD', '@{u}')
         return result('behind' if ok else 'blocked', behind, text='' if ok else text)
