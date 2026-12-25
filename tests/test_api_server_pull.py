@@ -5,6 +5,8 @@ repositories: the core checkout with the plugins checkout nested in its plugins/
 """
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import common
 
@@ -48,6 +50,9 @@ class PullTestCase(GitTestCase):
         self.core = RepoPair(self.root, 'core')
         self.plugins = RepoPair(self.root, 'plugins', clone=self.core.clone / 'plugins')
         self.controller = ServerController(_FakeModule(_FakeSh(self.core.clone)))
+
+    def get(self, action):
+        return json.loads(self.controller.read(action))
 
     def put(self, action):
         return json.loads(self.controller.update(action))
@@ -134,6 +139,66 @@ class TestPullBusy(PullTestCase):
         self.assertEqual(git(self.core.clone, 'rev-parse', 'HEAD'), core_head)
 
 
+class TestDuringStatusCheck(PullTestCase):
+    """Requests that arrive while a status check is fetching."""
+
+    def setUp(self):
+        super().setUp()
+        self.core.push_upstream_commit()
+        self.fetching = self.root / 'fetching'
+        self.release = self.root / 'release'
+        upload_pack = self.root / 'upload-pack'
+        upload_pack.write_text(
+            f'#!/bin/sh\ntouch "{self.fetching}"\n'
+            f'while [ ! -e "{self.release}" ]; do sleep 0.02; done\nexec git-upload-pack "$@"\n'
+        )
+        upload_pack.chmod(0o755)
+        git(self.core.clone, 'config', 'remote.origin.uploadpack', str(upload_pack))
+        self.pool = ThreadPoolExecutor()
+        self.addCleanup(self.pool.shutdown)
+        self.addCleanup(self.release.touch)
+
+    def start_check(self):
+        """Starts a status check and returns its future once it is fetching the core checkout."""
+        check = self.pool.submit(self.get, 'pull_status')
+        deadline = time.monotonic() + 10
+        while not self.fetching.exists():
+            self.assertLess(time.monotonic(), deadline, 'the status check did not start fetching')
+            time.sleep(0.02)
+        return check
+
+    def test_pull_waits_for_the_check(self):
+        check = self.start_check()
+        pull = self.pool.submit(self.put, 'pull_core')
+        with self.assertRaises(TimeoutError):
+            pull.result(timeout=0.3)
+        self.release.touch()
+
+        self.assertEqual(check.result(timeout=30)['result'], 'ok')
+        self.assertEqual(pull.result(timeout=30)['result'], 'ok')
+        self.assertEqual((self.core.clone / 'f.txt').read_text(), 'two\n')
+
+    def test_second_check_waits_for_the_first(self):
+        first = self.start_check()
+        second = self.pool.submit(self.get, 'pull_status')
+        with self.assertRaises(TimeoutError):
+            second.result(timeout=0.3)
+        self.release.touch()
+
+        self.assertEqual(first.result(timeout=30)['result'], 'ok')
+        self.assertEqual(len(second.result(timeout=30)['repos']), 2)
+
+    def test_pull_gives_up_on_a_check_that_does_not_finish(self):
+        self.controller.PULL_CHECK_WAIT = 0.1
+        self.start_check()
+
+        response = self.put('pull_core')
+
+        self.assertEqual((response['result'], response['repos']), ('error', []))
+        self.assertIn('check', response['text'])
+        self.assertEqual((self.core.clone / 'f.txt').read_text(), 'one\n')
+
+
 class TestPullAvailability(PullTestCase):
     def test_reports_per_checkout_whether_it_has_an_upstream(self):
         self.assertEqual(self.controller.pull_availability, {'core': True, 'plugins': True})
@@ -146,9 +211,6 @@ class TestPullAvailability(PullTestCase):
 
 
 class TestPullStatus(PullTestCase):
-    def get(self, action):
-        return json.loads(self.controller.read(action))
-
     def test_reports_each_checkout_against_its_upstream(self):
         self.core.push_upstream_commit()
 

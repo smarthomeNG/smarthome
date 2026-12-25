@@ -55,6 +55,11 @@ class ServerController(RESTResource):
 
     PULL_STATUS_TIMEOUT = 15.0  # seconds per fetch when checking the checkouts for new commits
 
+    PULL_CHECK_WAIT = 2 * PULL_STATUS_TIMEOUT + 5  # seconds to wait for a running check of both checkouts
+
+    PULL_RUNNING = 'A pull is already running'
+    CHECK_RUNNING = 'The check for new commits is still running'
+
     PULL_ACTIONS: dict[str, PullTarget] = {'pull_core': 'core', 'pull_plugins': 'plugins', 'pull_all': 'all'}
 
     def __init__(self, module):
@@ -67,7 +72,8 @@ class ServerController(RESTResource):
 
         self.etc_dir = self._sh.get_config_dir(DIR_ETC)  # not used?
         self.modules_dir = self._sh.get_config_dir(DIR_ETC)  # not used?
-        self._pull_lock = threading.Lock()
+        self._pull_lock = threading.Lock()  # held while a pull is running or waiting for a check to finish
+        self._checkout_lock = threading.Lock()  # held while git works on the checkouts, for a pull or a check
 
     # ======================================================================
     #  /api/server
@@ -248,19 +254,22 @@ class ServerController(RESTResource):
         """
         fetch the upstream of the core and plugins checkout and report how each stands against it
 
-        Only remote-tracking refs change, never the working tree. Refused while a pull is running.
+        Only remote-tracking refs change, never the working tree. Refused while a pull is running;
+        waits up to PULL_CHECK_WAIT seconds for another check to finish.
 
         :return: status dict with one gitpull.RepoCheck per checkout in 'repos'
         """
         self.logger.info('ServerController.pull_status()')
 
-        if not self._pull_lock.acquire(blocking=False):
-            response = {'result': 'error', 'text': 'A pull is already running', 'repos': []}
+        if self._pull_lock.locked():
+            response = {'result': 'error', 'text': self.PULL_RUNNING, 'repos': []}
+        elif not self._checkout_lock.acquire(timeout=self.PULL_CHECK_WAIT):
+            response = {'result': 'error', 'text': self.CHECK_RUNNING, 'repos': []}
         else:
             try:
                 repos = [check_repo(name, path, self.PULL_STATUS_TIMEOUT) for name, path in self.pull_repos.items()]
             finally:
-                self._pull_lock.release()
+                self._checkout_lock.release()
             response = {'result': 'ok', 'repos': repos}
 
         self.logger.info(f"ServerController.pull_status(): response '{response}'")
@@ -272,7 +281,8 @@ class ServerController(RESTResource):
         fast-forward the core and/or plugins checkout to its upstream
 
         Only files on disk change; the running core keeps its loaded code until it is restarted.
-        A second pull is refused while one is running.
+        A second pull is refused while one is running. A running status check is waited for, up to
+        PULL_CHECK_WAIT seconds.
 
         :param target: 'core', 'plugins' or 'all' (all or none, see gitpull.pull_all)
         :return: status dict with the per-repository results in 'repos'
@@ -280,26 +290,42 @@ class ServerController(RESTResource):
         self.logger.info(f'ServerController.pull({target})')
 
         if not self._pull_lock.acquire(blocking=False):
-            response = {'result': 'error', 'text': 'A pull is already running', 'repos': []}
+            response = {'result': 'error', 'text': self.PULL_RUNNING, 'repos': []}
         else:
             try:
-                repos = self.pull_repos
-                if target == 'all':
-                    results = pull_all(list(repos.items()))
-                else:
-                    results = [pull_repo(target, repos[target])]
+                results = self._run_pull(target)
             finally:
                 self._pull_lock.release()
-            failed = any(r['status'] == 'error' for r in results)
-            try:
-                impact = self.pull_impact(results)
-            except Exception:
-                self.logger.exception('ServerController.pull(): could not work out what the pull changed')
-                impact = {'restart': ['could not determine what changed'], 'reload': []}
-            response = {'result': 'error' if failed else 'ok', 'repos': results, 'impact': impact}
+            if results is None:
+                response = {'result': 'error', 'text': self.CHECK_RUNNING, 'repos': []}
+            else:
+                failed = any(r['status'] == 'error' for r in results)
+                try:
+                    impact = self.pull_impact(results)
+                except Exception:
+                    self.logger.exception('ServerController.pull(): could not work out what the pull changed')
+                    impact = {'restart': ['could not determine what changed'], 'reload': []}
+                response = {'result': 'error' if failed else 'ok', 'repos': results, 'impact': impact}
 
         self.logger.info(f"ServerController.pull(): response '{response}'")
         return json.dumps(response)
+
+    def _run_pull(self, target: PullTarget) -> list[RepoPullResult] | None:
+        """
+        Pulls the target once no status check is using the checkouts.
+
+        :param target: 'core', 'plugins' or 'all'
+        :return: per-repository results, or None if a check did not finish within PULL_CHECK_WAIT seconds
+        """
+        if not self._checkout_lock.acquire(timeout=self.PULL_CHECK_WAIT):
+            return None
+        try:
+            repos = self.pull_repos
+            if target == 'all':
+                return pull_all(list(repos.items()))
+            return [pull_repo(target, repos[target])]
+        finally:
+            self._checkout_lock.release()
 
     def pull_impact(self, results: list[RepoPullResult]) -> PullImpact:
         """
