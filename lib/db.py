@@ -1276,7 +1276,7 @@ class Database:
             param_result[output_name.format(*args)] = params[input_name.format(*args)]
             return output_token.format(*args)
 
-        # one pass over the statement, rebuilding it per parameter takes seconds with thousands of them
+        # one pass over the statement, rebuilding it per parameter takes quadratic time
         if isinstance(input_token, str):
             first, *others = stmt.split(input_token)
             stmt = first + ''.join(convert() + part for part in others)

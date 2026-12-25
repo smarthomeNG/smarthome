@@ -963,9 +963,9 @@ class TestDbQueryPyformat(unittest.TestCase, DbQueryBaseTests):
 
 class TestDbTranslation(unittest.TestCase, TestDbBase):
     def test_a_statement_with_very_many_parameters_is_translated_quickly(self):
-        # rebuilding the statement for each parameter took many seconds here
+        # rebuilding the statement for each parameter takes about ten seconds here
         database = self.db(paramstyle='qmark', format_input='named')
-        names = [f'p{n}' for n in range(40_000)]
+        names = [f'p{n}' for n in range(100_000)]
         stmt = 'SELECT ' + ', '.join(f':{name}' for name in names)
 
         started = time.perf_counter()
