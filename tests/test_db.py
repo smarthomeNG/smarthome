@@ -8,6 +8,7 @@ import importlib
 import os
 import tempfile
 from collections import OrderedDict
+from typing import Any
 from unittest.mock import patch
 import lib.db
 
@@ -1647,20 +1648,23 @@ class TestDbVerifyProbeTimeout(unittest.TestCase):
         self.api = _TimeoutPymysqlApi()
         self.db = lib.db.Database('test', self.api, ['read_timeout:60', 'write_timeout:60'], 'qmark')
 
+    def conn(self) -> Any:
+        return self.db._conn
+
     def assert_configured_timeouts(self):
-        self.assertEqual((60, 60), (self.db._conn._read_timeout, self.db._conn._write_timeout))
+        self.assertEqual((60, 60), (self.conn()._read_timeout, self.conn()._write_timeout))
         self.assertEqual((60, 60), (self.db._params['read_timeout'], self.db._params['write_timeout']))
 
     def test_probe_on_open_connection_is_short(self):
         self.db.connect()
         self.db.verify(probe_timeout=5)
-        self.assertEqual([(5, 5)], self.db._conn.probe_timeouts)
+        self.assertEqual([(5, 5)], self.conn().probe_timeouts)
         self.assert_configured_timeouts()
 
     def test_new_connection_is_opened_short_and_left_configured(self):
         self.db.verify(probe_timeout=5)
         self.assertEqual(5, self.api.connect_kwargs['read_timeout'])
-        self.assertEqual([(5, 5)], self.db._conn.probe_timeouts)
+        self.assertEqual([(5, 5)], self.conn().probe_timeouts)
         self.assert_configured_timeouts()
 
     def test_overlapping_calls_keep_configured_timeouts(self):
@@ -1697,7 +1701,7 @@ class TestDbVerifyProbeTimeout(unittest.TestCase):
         seen = []
 
         def busy_lock(timeout=-1):
-            seen.append((self.db._conn._read_timeout, self.db._params['read_timeout']))
+            seen.append((self.conn()._read_timeout, self.db._params['read_timeout']))
             return False
 
         self.db.lock = busy_lock
