@@ -58,6 +58,10 @@ class DatabaseSetupError(Exception):
     """
 
 
+# verify()/_connect(): leave the socket timeouts alone (None means "no timeout")
+_KEEP_TIMEOUTS = object()
+
+
 def _sh_db_query_timeout() -> int:
     """Return db_query_timeout from the running SmartHomeNG instance.
 
@@ -411,12 +415,13 @@ class Database:
         """Connects to the database"""
         self._connect()
 
-    def _connect(self, probe_timeout=None):
+    def _connect(self, probe_timeout=_KEEP_TIMEOUTS):
         """
         Open a new connection
 
         :param probe_timeout: pymysql only - read/write timeout for the handshake, the new
-            connection keeps the configured timeouts afterwards. None: configured timeouts throughout
+            connection keeps the configured timeouts afterwards. None disables the timeout for the
+            handshake, _KEEP_TIMEOUTS uses the configured ones throughout
         """
         timeout = _sh_db_query_timeout()
         with _hang_watchdog(self.logger, self._name, 'connect() waiting for db lock', timeout):
@@ -428,7 +433,7 @@ class Database:
                 )
             )
         try:
-            if probe_timeout is None:
+            if probe_timeout is _KEEP_TIMEOUTS:
                 self._conn = self._dbapi.connect(**self._params)
             else:
                 probe_params = {**self._params, 'read_timeout': probe_timeout, 'write_timeout': probe_timeout}
@@ -1065,11 +1070,12 @@ class Database:
         read/write, hence changing them on a live connection works; hasattr-guarded as they may
         be renamed.
 
-        :param seconds: read/write timeout inside the block, None to change nothing
+        :param seconds: read/write timeout inside the block, None for no timeout, _KEEP_TIMEOUTS to
+            change nothing
         """
         conn = self._conn
         saved = {}
-        if seconds is not None:
+        if seconds is not _KEEP_TIMEOUTS:
             for name in ('_read_timeout', '_write_timeout'):
                 if hasattr(conn, name):
                     saved[name] = getattr(conn, name)
@@ -1080,7 +1086,7 @@ class Database:
             for name, value in saved.items():
                 setattr(conn, name, value)
 
-    def verify(self, retry=5, delay=5, probe_timeout=5):
+    def verify(self, retry=5, delay=5, probe_timeout: float | None = 5):
         """Verifies the connection status and reconnets if required
 
         The connected status of the connection will be checked by executing
@@ -1109,8 +1115,7 @@ class Database:
         _pymysql_driver_names set - MySQLdb/mysql.connector may name the
         connection attributes differently.
         """
-        if getattr(self._dbapi, '__name__', '') != 'pymysql':
-            probe_timeout = None
+        socket_timeout = probe_timeout if getattr(self._dbapi, '__name__', '') == 'pymysql' else _KEEP_TIMEOUTS
 
         attempts = 0
         last_reason = None
@@ -1120,7 +1125,7 @@ class Database:
 
             try:
                 if not self.connected():
-                    self._connect(probe_timeout)
+                    self._connect(socket_timeout)
 
                 locked = self.lock(2)
 
@@ -1137,7 +1142,7 @@ class Database:
                         self.release()
                         retry = retry - 1
                     else:
-                        with self._socket_timeouts(probe_timeout):
+                        with self._socket_timeouts(socket_timeout):
                             self.fetchone('SELECT 1', cur=probe_cur)
                             probe_cur.close()
                             try:

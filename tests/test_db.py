@@ -1667,6 +1667,53 @@ class TestDbVerifyProbeTimeout(unittest.TestCase):
         self.assertEqual([(5, 5)], self.conn().probe_timeouts)
         self.assert_configured_timeouts()
 
+    def record_timeouts_at_release(self):
+        """Collect what another thread would find each time the lock is given up."""
+        seen = []
+        real_release = self.db.release
+
+        def watched_release():
+            conn = self.conn()
+            if conn is not None:  # close() releases after discarding it
+                seen.append((conn._read_timeout, conn._write_timeout))
+            real_release()
+
+        self.db.release = watched_release
+        return seen
+
+    def test_new_connection_is_configured_at_every_unlock(self):
+        seen = self.record_timeouts_at_release()
+        self.db.verify(probe_timeout=5)
+        self.assertEqual([(60, 60), (60, 60)], seen)
+
+    def test_open_connection_is_configured_at_unlock(self):
+        self.db.connect()
+        seen = self.record_timeouts_at_release()
+        self.db.verify(probe_timeout=5)
+        self.assertEqual([(60, 60)], seen)
+
+    def test_failed_probe_is_configured_at_unlock(self):
+        self.db.connect()
+        seen = self.record_timeouts_at_release()
+
+        def on_execute():
+            raise Exception('server gone')
+
+        self.api.on_execute = on_execute
+        self.db.verify(retry=1, delay=0)
+        self.assertEqual([(60, 60)], seen)
+
+    def test_probe_timeout_none_disables_the_timeouts(self):
+        self.db.verify(probe_timeout=None)
+        self.assertIsNone(self.api.connect_kwargs['read_timeout'])
+        self.assertIsNone(self.api.connect_kwargs['write_timeout'])
+        self.assertEqual([(None, None)], self.conn().probe_timeouts)
+        self.assert_configured_timeouts()
+
+        self.db.verify(probe_timeout=None)
+        self.assertEqual([(None, None), (None, None)], self.conn().probe_timeouts)
+        self.assert_configured_timeouts()
+
     def test_overlapping_calls_keep_configured_timeouts(self):
         self.db.connect()
         probing = threading.Event()
