@@ -1605,6 +1605,106 @@ class TestDbPymysqlTimeouts(unittest.TestCase, TestDbBase):
         self.assertNotIn('connect_timeout', db._params)
 
 
+class _TimeoutCursor(MockDbApiCursor):
+    def __init__(self, conn):
+        super().__init__()
+        self.conn = conn
+
+    def execute(self, *kwargs):
+        self.conn.probe_timeouts.append((self.conn._read_timeout, self.conn._write_timeout))
+        self.conn.api.on_execute()
+        return super().execute(*kwargs)
+
+
+class _TimeoutConnection(MockDbApiConnection):
+    """Connection carrying pymysql's per-socket timeout attributes."""
+
+    def __init__(self, api, **kwargs):
+        super().__init__()
+        self.api = api
+        self._read_timeout = kwargs.get('read_timeout')
+        self._write_timeout = kwargs.get('write_timeout')
+        self.probe_timeouts = []
+
+    def cursor(self, **kwargs):
+        return _TimeoutCursor(self)
+
+
+class _TimeoutPymysqlApi(MockPymysqlApi):
+    def __init__(self):
+        super().__init__('qmark')
+        self.on_execute = lambda: None
+
+    def connect(self, **kwargs):
+        self.connect_kwargs = kwargs
+        return _TimeoutConnection(self, **kwargs)
+
+
+class TestDbVerifyProbeTimeout(unittest.TestCase):
+    """verify()'s short probe timeout must not reach anything but its own probe."""
+
+    def setUp(self):
+        self.api = _TimeoutPymysqlApi()
+        self.db = lib.db.Database('test', self.api, ['read_timeout:60', 'write_timeout:60'], 'qmark')
+
+    def assert_configured_timeouts(self):
+        self.assertEqual((60, 60), (self.db._conn._read_timeout, self.db._conn._write_timeout))
+        self.assertEqual((60, 60), (self.db._params['read_timeout'], self.db._params['write_timeout']))
+
+    def test_probe_on_open_connection_is_short(self):
+        self.db.connect()
+        self.db.verify(probe_timeout=5)
+        self.assertEqual([(5, 5)], self.db._conn.probe_timeouts)
+        self.assert_configured_timeouts()
+
+    def test_new_connection_is_opened_short_and_left_configured(self):
+        self.db.verify(probe_timeout=5)
+        self.assertEqual(5, self.api.connect_kwargs['read_timeout'])
+        self.assertEqual([(5, 5)], self.db._conn.probe_timeouts)
+        self.assert_configured_timeouts()
+
+    def test_overlapping_calls_keep_configured_timeouts(self):
+        self.db.connect()
+        probing = threading.Event()
+        second_waiting = threading.Event()
+
+        def on_execute():
+            probing.set()
+            second_waiting.wait(5)
+
+        real_lock = self.db.lock
+
+        def watched_lock(timeout=-1):
+            if probing.is_set():
+                second_waiting.set()
+            return real_lock(timeout)
+
+        self.api.on_execute = on_execute
+        self.db.lock = watched_lock
+        first = threading.Thread(target=self.db.verify, daemon=True)
+        second = threading.Thread(target=self.db.verify, daemon=True)
+        first.start()
+        self.assertTrue(probing.wait(5))
+        second.start()
+        first.join(10)
+        second.join(10)
+
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assert_configured_timeouts()
+
+    def test_connection_in_use_keeps_its_timeout(self):
+        self.db.connect()
+        seen = []
+
+        def busy_lock(timeout=-1):
+            seen.append((self.db._conn._read_timeout, self.db._params['read_timeout']))
+            return False
+
+        self.db.lock = busy_lock
+        self.db.verify(retry=1, delay=0)
+        self.assertEqual([(60, 60)], seen)
+
+
 class TestDbPsycopgTimeouts(unittest.TestCase, TestDbBase):
     """psycopg2/psycopg drivers receive connect_timeout + a statement_timeout
     default, the latter via the 'options' startup parameter rather than a
