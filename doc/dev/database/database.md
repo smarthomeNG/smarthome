@@ -450,7 +450,14 @@ whole pass over all items between two of its slices.
 **Interval bounds** (`MaxageResolver.interval_bounds()`). Intervals of several whole hours start at local
 time (`24h`: at local midnight), all others are aligned to UTC. A day with a change to or from daylight
 saving time is really 23 or 25 hours long, but its compacted row still gets the nominal `duration`: that is
-what marks a row as already compacted. Rows compacted at UTC bounds by older versions stay as they are.
+what marks a row as already compacted (`oldest_time(exclude_duration=...)`), as the schema has no column for it.
+Known limits of this:
+
+- Reads weighting by duration are off by the hour on a day with such a change.
+- Rows compacted at UTC bounds by versions before 2.0.4 stay as they are. The last of them can overlap the first
+  interval at local time by the UTC offset, so that time counts twice, once per item.
+- A raw or carried row that lasts exactly one interval is taken for a compacted one. It is only aggregated if its
+  interval holds other raw rows, else it stays as it is.
 
 **Unbounded deletes** (`LogStore.delete_range()` without a cursor, e.g. clearing a history from the web
 interface) run in chunks of `delete_chunk_rows`, each in its own transaction, releasing the lock in between.
