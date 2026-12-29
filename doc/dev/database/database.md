@@ -442,6 +442,19 @@ to `'delete'` for that item. `first`/`last` work for every type because they rea
 `encode_value()` already stored, rather than computing anything over it — the only actions usable
 for `str` items.
 
+**Scheduling.** Each cycle handles the next item of the worklist and, in addition, the next one of the
+backlog. An item that has more to clean up than one cycle handles, or whose attempt failed, goes to the
+backlog (`_maxage_backlog`), so a large history neither delays the refill of the worklist nor waits for a
+whole pass over all items between two of its slices.
+
+**Interval bounds** (`MaxageResolver.interval_bounds()`). Intervals of several whole hours start at local
+time (`24h`: at local midnight), all others are aligned to UTC. A day with a change to or from daylight
+saving time is really 23 or 25 hours long, but its compacted row still gets the nominal `duration`: that is
+what marks a row as already compacted. Rows compacted at UTC bounds by older versions stay as they are.
+
+**Unbounded deletes** (`LogStore.delete_range()` without a cursor, e.g. clearing a history from the web
+interface) run in chunks of `delete_chunk_rows`, each in its own transaction, releasing the lock in between.
+
 **Compaction (`_compact_maxage()`)** proceeds oldest-first, one `database_maxage_interval`-sized
 bucket at a time, bounded by `max_aggregate_intervals` per call. There is no persisted resume
 cursor — the next interval to compact is always simply whatever raw data remains oldest for that
@@ -453,15 +466,17 @@ row to clean up). Delete happens before insert, not after: the aggregate row's t
 from the oldest raw row's own timestamp, so inserting first risks colliding with it under the
 `(item_id, time)` unique index.
 
-If an interval's aggregate expression produces no value at all (e.g. every row in it has
-`duration = NULL` — a crash-orphaned, never-closed buffer entry that reached the log table without
-ever going through `_dump()`'s normal duration-fill) but the interval genuinely contains valid rows,
-compaction leaves that interval raw rather than deleting data it cannot represent, logs a warning,
-and stops for that item — it does not skip past the stalled interval to keep compacting newer ones,
-since that would silently reorder which data survives.
+A value can last beyond the interval it started in. `avg`/`duty_cycle` therefore weight each row only
+with the part of its `duration` inside the interval, and for `avg`/`duty_cycle`/`min`/`max`/`last` the
+remainder is written back as a row starting at the interval's end (`_carried_entry()`), where the next
+pass picks it up. `sum`/`countall`/`integrate` do not carry a value over, as it would count more than
+once; `first` keeps meaning the first raw value.
 
-Crash-orphaned rows are closed by `CrashRecovery` (§4), so this stall only persists for rows it
-could not close, e.g. while the maintenance connection is unavailable.
+Stale open rows (`duration IS NULL`, but not the item's active value) are closed at the item's next row
+before an interval is aggregated (`CrashRecovery.close_stale_between()`, same rule as §4). If no row of
+an interval lasted any time, `avg`/`duty_cycle` fall back to the unweighted mean. Only a stale row that
+is the item's very last one stays open, as nothing tells when it ended: `avg`/`integrate`/`duty_cycle`
+then leave that interval raw, log a warning and stop for that item. No newer data can be waiting behind it.
 
 **None of this section applies under `timescale_native_aggregation: true`.** `_start_schedulers()`
 never registers `remove_older_than_maxage()` in that mode — TimescaleDB continuous aggregates and,
