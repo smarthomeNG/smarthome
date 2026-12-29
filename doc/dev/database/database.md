@@ -479,6 +479,12 @@ remainder is written back as a row starting at the interval's end (`_carried_ent
 pass picks it up. `sum`/`countall`/`integrate` do not carry a value over, as it would count more than
 once; `first` keeps meaning the first raw value.
 
+This only holds for closed rows. The item's active value has an open row, which is moved to the interval's
+end for every action (`reanchor_open()`), so the next interval finds it again. `avg`/`integrate`/`duty_cycle`
+only count the part of its time inside each interval, and for `min`/`max`/`last` it does apply to all of them.
+But `sum`/`countall` count it again in every interval it lasts through, and `first` takes it as the first raw
+value of the following ones. This affects a value that has been active for longer than `database_maxage`.
+
 Stale open rows (`duration IS NULL`, but not the item's active value) are closed at the item's next row
 before an interval is aggregated (`CrashRecovery.close_stale_between()`, same rule as §4). If no row of
 an interval lasted any time, `avg`/`duty_cycle` fall back to the unweighted mean. Only a stale row that
