@@ -235,9 +235,11 @@ After a crash the most recent row of each item stays open (`duration = NULL`). `
 
 - At startup, in `run()` before the schedulers start, each registered item's last row is closed at
   the newest `changed` of the item table (the last time any item was flushed), but not after the start
-  of the current run. The row restored as the active value by `database: init` (its `time` equals
-  `item.last_change()`) stays open. The item table's `changed` is only written for items that have
-  buffered entries (or at shutdown), so for a quiet installation it lags the crash.
+  of the current run. The row of the active value restored by `database: init` stays open: its `time` equals
+  `item.last_change()`, or is later if compaction moved it (§7). In the latter case the item table still has
+  the time of the last change, and the row is the item's newest one. The item table's `changed` is only
+  written for items that have buffered entries (or at shutdown), so for a quiet installation it lags the
+  crash.
 - Open rows with a newer row behind them, left by earlier crashes, are closed at the time of that newer
   row (but not after the last flush before this run). This runs as the scheduler job `Recover open rows`,
   on the maintenance connection, in windows of `CrashRecovery.window_rows` log rows per item. A window is
@@ -480,8 +482,10 @@ pass picks it up. `sum`/`countall`/`integrate` do not carry a value over, as it 
 once; `first` keeps meaning the first raw value.
 
 This only holds for closed rows. The item's active value has an open row, which is moved to the interval's
-end for every action (`reanchor_open()`), so the next interval finds it again. `avg`/`integrate`/`duty_cycle`
-only count the part of its time inside each interval, and for `min`/`max`/`last` it does apply to all of them.
+end for every action (`reanchor_open()`), so the next interval finds it again. `BufferManager` follows the
+move; a row it does not know, e.g. after a restart, is recognized as in §4 and handed to it
+(`CrashRecovery.is_active_row()`). `avg`/`integrate`/`duty_cycle` only count the part of its time inside
+each interval, and for `min`/`max`/`last` it does apply to all of them.
 But `sum`/`countall` count it again in every interval it lasts through, and `first` takes it as the first raw
 value of the following ones. This affects a value that has been active for longer than `database_maxage`.
 
