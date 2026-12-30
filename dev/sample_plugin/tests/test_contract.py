@@ -9,7 +9,7 @@ adapt as follows:
 
     class TestMyPlugin(BasePluginContractTest, YamlPluginContractTest):
         PLUGIN_CLASS = MyPlugin
-        PLUGIN_INIT_PARAMS = {'param3': 'required'}   # fill in mandatory params
+        PLUGIN_INIT_PARAMS = {'host': 'required'}   # fill in mandatory params
         ITEM_ATTR_SETS = [
             {'my_item_attr': 'value'},               # minimal set that registers an item
         ]
@@ -30,13 +30,13 @@ class TestSamplePlugin(BasePluginContractTest, YamlPluginContractTest):
     """
     Tier 1 + Tier 2 contract tests for the sample_plugin example.
 
-    param3 is declared mandatory in plugin.yaml (no default), so we must
+    host is declared mandatory in plugin.yaml (no default), so we must
     supply it in PLUGIN_INIT_PARAMS.
     """
 
     PLUGIN_CLASS = SamplePlugin
-    PLUGIN_INIT_PARAMS = {'param3': 'required_test_value'}
-    # foo_itemtag is the single item attribute declared in plugin.yaml.
+    PLUGIN_INIT_PARAMS = {'host': 'demo', 'timeout': 5, 'cycle': 60}
+    # sample_value is the single item attribute declared in plugin.yaml.
     # Providing it here allows test_item_attr_sets_register_items to verify
     # that parse_item() actually registers a matching item.
-    ITEM_ATTR_SETS = [{'foo_itemtag': 'demo'}]
+    ITEM_ATTR_SETS = [{'sample_value': 'switch'}]

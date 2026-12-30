@@ -7,7 +7,7 @@
 #  https://www.smarthomeNG.de
 #  https://knx-user-forum.de/forum/supportforen/smarthome-py
 #
-#  Sample plugin for new plugins to run with SmartHomeNG version 1.10
+#  Sample plugin for new plugins to run with SmartHomeNG version 2.0
 #  and up.
 #
 #  SmartHomeNG is free software: you can redistribute it and/or modify
@@ -25,22 +25,29 @@
 #
 #########################################################################
 
-import asyncio
+import threading
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from lib.model.smartplugin import SmartPlugin
-from lib.item import Items
 
+from .device import DemoDevice, DeviceError
 from .webif import WebInterface
-
 
 # If a needed package is imported, which might be not installed in the Python environment,
 # add it to a requirements.txt file within the plugin's directory
 
+T = TypeVar('T')
+
+ATTR_VALUE = 'sample_value'  # REPLACE: item attribute of your plugin, as declared in plugin.yaml
+
 
 class SamplePlugin(SmartPlugin):
     """
-    Main class of the Plugin. Does all plugin specific stuff and provides
-    the update functions for the items
+    Connects items to a device with a switch and a temperature sensor.
+
+    The plugin works as it is, with the demo device in device.py. Places to adapt for your own device
+    are marked with REPLACE, the rest can stay.
 
     HINT: Please have a look at the SmartPlugin class to see which
     class properties and methods (class variables and class functions)
@@ -52,27 +59,24 @@ class SamplePlugin(SmartPlugin):
 
     def __init__(self, sh=None, **kwargs):
         """
-        Initalizes the plugin.
+        Read the parameters and prepare the plugin, without contacting the device.
 
-        If you need the sh object at all, use the method self.get_sh() to get it. There should be almost no need for
-        a reference to the sh object any more.
-
-        Plugins have to use the new way of getting parameter values:
-        use the SmartPlugin method get_parameter_value(parameter_name). Anywhere within the Plugin you can get
-        the configured (and checked) value for a parameter by calling self.get_parameter_value(parameter_name). It
-        returns the value in the datatype that is defined in the metadata.
+        get_parameter_value() returns the configured value of a parameter, checked and converted to the type
+        declared in plugin.yaml, or its default.
         """
-
         # Call init code of parent class (SmartPlugin)
         super().__init__()
 
-        # cycle time in seconds, only needed, if hardware/interface needs to be
-        # polled for value changes by adding a scheduler entry in the run method of this plugin
-        # (maybe you want to make it a plugin parameter?)
-        #
-        # self._cycle = 60
+        self._cycle: int = self.get_parameter_value('cycle')
 
-        # Initialization code goes here
+        # REPLACE: create the object that talks to your device
+        self._device = DemoDevice(self.get_parameter_value('host'), self.get_parameter_value('timeout'))
+
+        # poll_device() and update_item() run in different threads, only one may use the device at a time
+        self._lock = threading.Lock()
+
+        # whether the device answered last time, None: not known yet
+        self.online: bool | None = None
 
         # On initialization error use:
         #
@@ -80,86 +84,59 @@ class SamplePlugin(SmartPlugin):
         # return
 
         self.init_webinterface(WebInterface)
-        # if plugin should not start without web interface
-        #
-        # if not self.init_webinterface():
-        #     self._init_complete = False
 
     def run(self):
         """
-        Run method for the plugin
+        Start the plugin. Can be called again after stop().
+
+        If you need threads of your own, create them here and not in __init__(), as a thread can't be
+        started twice.
         """
-        self.logger.dbghigh(self.translate("Methode '{method}' aufgerufen", {'method': 'run()'}))
+        self.logger.debug('Run method called')
+        self.online = None
+        self.alive = True  # if using asyncio, do not set self.alive here. Set it in the session coroutine
+        self.scheduler_add('poll', self.poll_device, cycle=self._cycle)
 
-        # connect to network / web / serial device
-        # (enable the following lines if you want to open a connection
-        #  don't forget to implement a connect (and disconnect) method.. :) )
-        #
-        # self.connect()
-
-        # setup scheduler for device poll loop
-        # (enable the following line, if you need to poll the device.
-        #  Rember to un-comment the self._cycle statement in __init__ as well)
-        #
-        # self.scheduler_add(self.get_fullname() + '_poll', self.poll_device, cycle=self._cycle)
-
-        # Start the asyncio eventloop in it's own thread
-        # and set self.alive to True when the eventloop is running
-        # (enable the following line, if you need to use asyncio in the plugin)
+        # If you use asyncio, enable the following line
         #
         # self.start_asyncio(self.plugin_coro())
 
-        self.alive = True  # if using asyncio, do not set self.alive here. Set it in the session coroutine
-
-        # if you need to create child threads, do not make them daemon = True!
-        # They will not shutdown properly. (It's a python bug)
-        # Also, don't create the thread in __init__() and start them here, but
-        # create and start them here. Threads can not be restarted after they
-        # have been stopped...
-
     def stop(self):
         """
-        Stop method for the plugin
+        Stop the plugin and undo everything run() has set up.
         """
-        self.logger.dbghigh(self.translate("Methode '{method}' aufgerufen", {'method': 'stop()'}))
-        self.alive = False  # if using asyncio, do not set self.alive here. Set it in the session coroutine
-
-        # this stops all schedulers the plugin has started.
-        # you can disable/delete the line if you don't use schedulers
+        self.logger.debug('Stop method called')
+        self.alive = False
         self.scheduler_remove_all()
 
-        # stop the asyncio eventloop and it's thread
         # If you use asyncio, enable the following line
         #
         # self.stop_asyncio()
 
-        # If you called connect() on run(), disconnect here
-        # (remember to write a disconnect() method!)
-        #
-        # self.disconnect()
-
-        # also, clean up anything you set up in run(), so the plugin can be
-        # cleanly stopped and started again
+        with self._lock:
+            self._device.disconnect()
 
     def parse_item(self, item):
         """
-        Default plugin parse_item method. Is called when the plugin is initialized.
-        The plugin can, corresponding to its attribute keywords, decide what to do with
-        the item in future, like adding it to an internal array for future reference
-        :param item:    The item to process.
-        :return:        If the plugin needs to be informed of an items change you should return a call back function
-                        like the function update_item down below. An example when this is needed is the knx plugin
-                        where parse_item returns the update_item function when the attribute knx_send is found.
-                        This means that when the items value is about to be updated, the call back function is called
-                        with the item, caller, source and dest as arguments and in case of the knx plugin the value
-                        can be sent to the knx with a knx write function within the knx plugin.
+        Register the items that belong to the plugin.
+
+        Called for every item at startup, and for items that are created or changed later.
+
+        :param item: The item to process.
+        :return: update_item, if the plugin needs to be informed of changes of the item, otherwise None
         """
-        if self.has_iattr(item.conf, 'foo_itemtag'):
-            self.logger.debug(f'parse item: {item}')
-            # Register the item so update_item() is called when the item changes.
-            # updating=True means the item is also tracked in get_trigger_items().
-            self.add_item(item, updating=True)
+        if not self.has_iattr(item.conf, ATTR_VALUE):
+            return None
+
+        name = self.get_iattr_value(item.conf, ATTR_VALUE)
+
+        # the mapping is used by poll_device() to find the items for a value of the device
+        self.add_item(item, mapping=name)
+
+        # REPLACE: decide which items send their changes to the device
+        if name in DemoDevice.WRITABLE:
             return self.update_item
+        return None
 
     def parse_logic(self, logic):
         """
@@ -171,15 +148,12 @@ class SamplePlugin(SmartPlugin):
 
     def update_item(self, item, caller=None, source=None, dest=None):
         """
-        Item has been updated
+        Send the changed value of an item to the device.
 
-        This method is called, if the value of an item has been updated by SmartHomeNG.
-        It should write the changed value out to the device (hardware/interface) that
-        is managed by this plugin.
+        Called for every change of the items for which parse_item() returned this method. Changes made by the
+        plugin itself are skipped, otherwise each value read from the device would be sent back to it.
 
-        To prevent a loop, the changed value should only be written to the device, if the plugin is running and
-        the value was changed outside of this plugin(-instance). That is checked by comparing the caller parameter
-        with the fullname (plugin name & instance) of the plugin.
+        This method runs in the thread that changed the item and must not block it for long.
 
         :param item: item to be updated towards the plugin
         :param caller: if given it represents the callers name
@@ -187,43 +161,64 @@ class SamplePlugin(SmartPlugin):
         :param dest: if given it represents the dest
         """
         if self.alive and caller != self.get_fullname():
-            # code to execute if the plugin is not stopped
-            # and only, if the item has not been changed by this plugin:
-            self.logger.info(
-                f"update_item: '{item.property.path}' has been changed outside this plugin "
-                f"by caller '{self.callerinfo(caller, source)}'"
-            )
+            name = self.get_item_mapping(item)
+            value = item()
+            self.logger.info(f'{item.property.path} changed by {self.callerinfo(caller, source)}, sending {value}')
 
-            # OPTIONAL (asyncio): bridge the synchronous update_item call into
-            # the plugin's async event loop.  run_asyncio_coro() blocks until
-            # the coroutine returns, so update_item stays synchronous to shNG.
-            # result = self.run_asyncio_coro(self._async_send('some_command', item()))
-
-            pass
+            # REPLACE: send the value to your device
+            self._use_device(lambda device: device.write(name, value))
 
     def poll_device(self):
         """
-        Polls for updates of the device
+        Read the values of the device and set the items. Called by the scheduler, see run().
 
-        This method is only needed, if the device (hardware/interface) does not propagate
-        changes on it's own, but has to be polled to get the actual status.
-        It is called by the scheduler which is set within run() method.
+        Not needed if your device reports changes on its own.
         """
-        # # get the value from the device
-        # device_value = ...
-        #
-        # # find the item(s) to update:
-        # for item in self.get_item_list():
-        #
-        #     # update the item by calling item(value, caller, source=None, dest=None)
-        #     # - value and caller must be specified, source and dest are optional
-        #     #
-        #     # The simple case:
-        #     item(device_value, self.get_fullname())
-        #     # if the plugin is a gateway plugin which may receive updates from several external sources,
-        #     # the source should be included when updating the value:
-        #     item(device_value, self.get_fullname(), source=device_source_id)
-        pass
+        # REPLACE: read the values from your device
+        values = self._use_device(lambda device: device.read())
+
+        # without an answer the items keep their values; the plugin can have been stopped meanwhile
+        if values is None or not self.alive:
+            return
+
+        for name, value in values.items():
+            for item in self.get_items_for_mapping(name):
+                item(value, self.get_fullname())
+
+    def _use_device(self, action: Callable[[DemoDevice], T]) -> T | None:
+        """
+        Run an action on the connected device.
+
+        :param action: function getting the device
+        :return: result of the action, None if the device did not answer or the plugin is stopped
+        """
+        with self._lock:
+            if not self.alive:
+                return None
+            try:
+                if not self._device.connected:
+                    self._device.connect()
+                result = action(self._device)
+            except DeviceError as e:
+                self._device.disconnect()
+                self._set_online(False, e)
+                return None
+            self._set_online(True)
+            return result
+
+    def _set_online(self, online: bool, error: Any = '') -> None:
+        """
+        Remember whether the device answers and log only when that changes.
+
+        :param online: whether the device answered
+        :param error: reason if it did not
+        """
+        if online != self.online:
+            if online:
+                self.logger.info(f'device {self._device.host} answers')
+            else:
+                self.logger.warning(f'device {self._device.host} does not answer: {error}')
+        self.online = online
 
     # ==========================================================================
     # OPTIONAL: asyncio support

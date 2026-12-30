@@ -61,7 +61,22 @@ Funktionen
 Beispiele
 =========
 
-Hier können bei Bedarf Konfigurationsbeispiele dokumentiert werden.
+Hier können bei Bedarf Konfigurationsbeispiele dokumentiert werden. Für das Beispielplugin sähe das so aus:
+
+.. code-block:: yaml
+
+    # etc/plugin.yaml
+    sample:
+        plugin_name: sample_plugin
+        host: 192.168.2.10
+        cycle: 30
+
+.. code-block:: yaml
+
+    # items/sample.yaml
+    keller:
+        heizung:
+            struct: sample_plugin.device
 
 |
 

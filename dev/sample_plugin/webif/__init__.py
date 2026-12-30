@@ -24,25 +24,17 @@
 #
 #########################################################################
 
-import datetime
-import time
-import os
 import json
+from typing import Any
 
-from lib.item import Items
+import cherrypy
+
 from lib.model.smartplugin import SmartPluginWebIf
 
 
-# ------------------------------------------
-#    Webinterface of the plugin
-# ------------------------------------------
-
-import cherrypy
-import csv
-from jinja2 import Environment, FileSystemLoader
-
-
 class WebInterface(SmartPluginWebIf):
+    """Web interface of the plugin: shows its items and whether the device answers."""
+
     def __init__(self, webif_dir, plugin):
         """
         Initialization of instance of class WebInterface
@@ -55,9 +47,9 @@ class WebInterface(SmartPluginWebIf):
         self.logger = plugin.logger
         self.webif_dir = webif_dir
         self.plugin = plugin
-        self.items = Items.get_instance()
 
-        self.tplenv = self.init_template_environment()
+        # item values come from the device: let the template escape them
+        self.tplenv = self.init_template_environment(autoescape_templates=('index.html',))
 
     @cherrypy.expose
     def index(self, reload=None):
@@ -68,14 +60,12 @@ class WebInterface(SmartPluginWebIf):
 
         :return: contents of the template after being rendered
         """
-        pagelength = self.plugin.get_parameter_value('webif_pagelength')
         tmpl = self.tplenv.get_template('index.html')
         # add values to be passed to the Jinja2 template eg: tmpl.render(p=self.plugin, interface=interface, ...)
         return tmpl.render(
             p=self.plugin,
-            webif_pagelength=pagelength,
-            items=sorted(self.items.return_items(), key=lambda k: str.lower(k['_path'])),
-            item_count=0,
+            webif_pagelength=self.plugin.get_parameter_value('webif_pagelength'),
+            item_values=self._item_values(),
         )
 
     @cherrypy.expose
@@ -83,31 +73,14 @@ class WebInterface(SmartPluginWebIf):
         """
         Return data to update the webpage
 
-        For the standard update mechanism of the web interface, the dataSet to return the data for is None
-
-        :param dataSet: Dataset for which the data should be returned (standard: None)
-        :return: dict with the data needed to update the web page.
+        :param dataSet: Dataset for which the data should be returned, as set in the template
+        :return: JSON text with the data needed to update the web page.
         """
-        # if dataSets are used, define them here
-        if dataSet == 'overview':
-            # get the new data from the plugin variable called _webdata
-            data = self.plugin._webdata
-            try:
-                data = json.dumps(data)
-                return data
-            except Exception as e:
-                self.logger.error(f'get_data_html exception: {e}')
-        if dataSet is None:
-            # get the new data
-            data = {}
+        if dataSet == 'items':
+            return json.dumps({'online': self.plugin.online, 'items': self._item_values()}, default=str)
+        return json.dumps({})
 
-            # data['item'] = {}
-            # for i in self.plugin.items:
-            #     data['item'][i]['value'] = self.plugin.getitemvalue(i)
-            #
-            # return it as json the the web page
-            # try:
-            #     return json.dumps(data)
-            # except Exception as e:
-            #     self.logger.error("get_data_html exception: {}".format(e))
-        return {}
+    def _item_values(self) -> dict[str, Any]:
+        """Return the current values of the items of the plugin by item path, sorted by path."""
+        items = sorted(self.plugin.get_item_list(), key=lambda item: item.property.path.lower())
+        return {item.property.path: item() for item in items}

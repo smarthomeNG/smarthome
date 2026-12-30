@@ -2,35 +2,21 @@
 
 {% set logo_frame = false %}
 
-<!-- set update_interval to a value > 0 (in milliseconds) to enable periodic data updates -->
-{% set update_interval = 0 %}
-<!-- for data-heavy plugins it might be useful to set the update interval based on the amount of data -->
-{% set update_interval = (200 * (log_array | length)) %}
+<!-- time between two automatic updates of the values in milliseconds, 0 disables them -->
+{% set update_interval = 5000 %}
 
-<!-- set dataSet if you need specific data to be updated automatically. Also see init.py in plugin webif!-->
-{% set dataSet = 'devices_info' %}
+<!-- passed to get_data_html() in webif/__init__.py, to tell apart which data is needed -->
+{% set dataSet = 'items' %}
 
-<!-- set update_params if you need to provide additional parameters for the auto-update function-->
-{% set update_params = item_id %}
-
-<!-- if you don't need any buttons in the header, disable them completely-->
-{% set buttons = false %}
-
-<!-- if you don't need any auto-refresh elements in the header, disable them-->
-{% set autorefresh_buttons = false %}
-
-<!-- if you don't need the reload_button in the header, disable it-->
-{% set reload_button = false %}
-
-<!-- if you don't need the close in the header, disable it-->
-{% set close_button = false %}
-
-<!-- for some situations it might be useful to know the number of datatable rows shown on the current page.
-Activate that function if needed, otherwise just remove the line to increase performance -->
-{% set row_count = true %}
-
-<!-- if new values should be retrieved using automatic page update right in the beginning and on page changes -->
+<!-- get new values right after loading the page and on page changes of the table -->
 {% set initial_update = true %}
+
+<!--
+	More options, all described in the developer documentation:
+	  update_params: additional parameters for the automatic update
+	  buttons, autorefresh_buttons, reload_button, close_button: set to false to hide them in the header
+	  row_count: set to true if you need the number of table rows shown on the current page
+-->
 
 <!--
 	Additional styles go into this block. Examples are for datatables
@@ -40,16 +26,6 @@ Activate that function if needed, otherwise just remove the line to increase per
   table th.value {
     width: 100px;
   }
-  /*
-  These are used for highligt effect in web interface when a value changes. If you don't want to overwrite the
-  default color, you can remove the entries here as the classes are already defined in smarthomeng.css
-  */
-  .shng_effect_highlight {
-    background-color: #FFFFE0;
-  }
-  .shng_effect_standard {
-    background-color: none;
-  }
 </style>
 {% endblock pluginstyles %}
 
@@ -58,22 +34,23 @@ Activate that function if needed, otherwise just remove the line to increase per
 -->
 {% block pluginscripts %}
 <script>
+	// called with the result of get_data_html()
 	function handleUpdatedData(response, dataSet=null) {
-		if (dataSet === 'devices_info' || dataSet === null) {
-			var objResponse = JSON.parse(response);
-			myProto = document.getElementById(dataSet);
-			for (item in objResponse) {
+		if (dataSet === 'items') {
+			const data = JSON.parse(response);
+			shngInsertText('device_online', data.online ? '{{ _('Ja') }}' : '{{ _('Nein') }}');
+			for (const path in data.items) {
 				/*
-        Parameters for shngInsertText:
-          0: mandatory, ID of the HTML element, e.g. the table cell
-          1: mandatory, Value to be written - taken from the objResponse dict
-          2: optional, If element of parameter 0 is in a (data)table, the ID of the table has to be put here
-          3: optional, If you want a visual highlight effect when a value changes, provide the duration in seconds.
-				shngInsertText (item+'_value', objResponse[item]['value'], 'maintable', 5);
+				Parameters for shngInsertText:
+				  0: mandatory, ID of the HTML element, e.g. the table cell
+				  1: mandatory, value to be written, inserted as text
+				  2: optional, if the element is in a (data)table, the ID of the table
+				  3: optional, duration in seconds of a visual highlight effect when the value changes
 				*/
+				shngInsertText(path + '_value', data.items[path], 'maintable', 5);
 			}
-      // Redraw datatable after cell updates
-      // $('#maintable').DataTable().draw(false);
+			// Redraw datatable after cell updates
+			$('#maintable').DataTable().draw(false);
 		}
 	}
 </script>
@@ -82,53 +59,22 @@ Activate that function if needed, otherwise just remove the line to increase per
 	For each table you have to implement the code part $('#<table_id>').DataTable(..); where the <table_id> matches the id of a table tag
 -->
 <script>
-    $(document).ready( function () {
+	$(document).ready( function () {
 		/*
 		loading defaults from /modules/http/webif/gstatic/datatables/datatables.defaults.js
-		You can copy that file, put it in your plugin directory, rename the "bind" function and
-		trigger that function here instead of datatables_defaults if you want to change the behaviour.
-		Of course you can also overwrite defaults by putting the option declarations in {} below.
+		You can overwrite defaults by putting the option declarations in {} below.
 		*/
 		$(window).trigger('datatables_defaults');
 		try {
-			/*
-			Copy this part for every datatable on your page. Adjust options if necessary.
-			*/
-			maintable = $('#maintable').DataTable( {
-			  /* If you want to define your own columnDefs options (e.g. for hiding a column by default), use the concat function shown here.
-			  */
-			  columnDefs: [{ "targets": [2], "className": "value"}].concat($.fn.dataTable.defaults.columnDefs),
-			  });
+			$('#maintable').DataTable( {
+				columnDefs: [{ "targets": [2], "className": "value"}].concat($.fn.dataTable.defaults.columnDefs),
+			});
 		}
 		catch (e) {
 			console.warn("Datatable JS not loaded, showing standard table without reorder option " + e);
 		}
-    /*
-    This part creates tooltips for buttons/inputs that have the class "button-tooltip"
-    */
-    const tooltipList = ['Nach Devices suchen'];
-    createTooltips(tooltipList);
-    /*
-    This part reads cookies for the attribute "sort_order" and activates the resepctive button after page load
-    */
-    order = getCookie('sort_order');
-    if (order == '')
-      order = 'time-desc';
-    const button = document.getElementById(order);
-    button.click();
 	});
 </script>
-<!--
-This is an example on how to update the page refresh method. You can set the dataSet, update interval, special parameters or (de)activate the auto refresh
-In the example the update is deactivated on the 12th of December 2022 (what might make no sense at all)
-<script>
-  var today = new Date();
-  var today_date = String(today.getDate()) + String(today.getMonth() + 1) + today.getFullYear();
-  let test_date = "12122022";
-  if (today_date === test_date)
-      window.refresh.update({dataSet:'test', update_params:'specialitem', update_interval: 2000, update_active:false});
-  </script>
--->
 {% endblock pluginscripts %}
 
 
@@ -137,28 +83,12 @@ In the example the update is deactivated on the 12th of December 2022 (what migh
 <table class="table table-striped table-hover">
 	<tbody>
 		<tr>
-			<td class="py-1"><strong>Prompt 1</strong></td>
-			<td class="py-1">{% if 1 == 2 %}{{ _('Ja') }}{% else %}{{ _('Nein') }}{% endif %}</td>
-			<td class="py-1" width="50px"></td>
-			<td class="py-1"><strong>Prompt 4</strong></td>
-			<td class="py-1">{{ _('Wert 4') }}</td>
-			<td class="py-1" width="50px"></td>
+			<td class="py-1"><strong>{{ _('Gerät') }}</strong></td>
+			<td class="py-1">{{ p.get_parameter_value('host') }}</td>
 		</tr>
 		<tr>
-			<td class="py-1"><strong>Prompt 2</strong></td>
-			<td class="py-1">{{ _('Wert 2') }}</td>
-			<td></td>
-			<td class="py-1"><strong>Prompt 5</strong></td>
-			<td class="py-1">-</td>
-			<td></td>
-		</tr>
-		<tr>
-			<td class="py-1"><strong>Prompt 3</strong></td>
-			<td class="py-1">-</td>
-			<td></td>
-			<td class="py-1"><strong>Prompt 6</strong></td>
-			<td class="py-1">-</td>
-			<td></td>
+			<td class="py-1"><strong>{{ _('Erreichbar') }}</strong></td>
+			<td class="py-1" id="device_online">{% if p.online %}{{ _('Ja') }}{% else %}{{ _('Nein') }}{% endif %}</td>
 		</tr>
 	</tbody>
 </table>
@@ -169,94 +99,39 @@ In the example the update is deactivated on the 12th of December 2022 (what migh
 	Additional buttons for the web interface (if any are needed) - displayed below the headtable-section
 -->
 {% block buttons %}
-{% if 1==2 %}
-	<div>
-		<button id="btn1" class="btn btn-shng btn-sm" name="scan" onclick="shngPost('', {learn: 'on'})"><i class="fas fa-question button-tooltip"></i>&nbsp;&nbsp;&nbsp;{{ _('nach Devices suchen') }}&nbsp;</button>
-    <button onclick="setCookie('sort_order', 'time-desc', 365, window.pluginname);" type="button" class="button-tooltip" id="time-desc">Button</button>
-	</div>
-{% endif %}
 {% endblock %}
 
 <!--
-	Define the number of tabs for the body of the web interface (1 - 6)
+	Define the number of tabs for the body of the web interface (1 - 8). Tab n is filled by the block bodytab<n>,
+	its title is set by tab<n>title before (and outside) the block.
 -->
-{% set tabcount = 4 %}
-
-
-<!--
-	Set the tab that will be visible on start, if another tab that 1 is wanted (1 - 3)
--->
-{% if item_count==0 %}
-	{% set start_tab = 2 %}
-{% endif %}
+{% set tabcount = 1 %}
 
 
 <!--
 	Content block for the first tab of the Webinterface
 -->
-{% set tab1title = "<strong>" ~ p.get_shortname() ~ " Items</strong> (" ~ item_count ~ ")" %}
+{% set tab1title = "<strong>" ~ p.get_shortname() ~ " Items</strong> (" ~ len(item_values) ~ ")" %}
 {% block bodytab1 %}
-  <!-- remove this div if not needed -->
-  <div class="m-2">
-    {{ _('Hier kommen bei Bedarf Informationen des Webinterfaces oberhalb der Tabelle hin.') }} (optional)
-  </div>
-
 	<!-- set id accordingly -->
 	<table id="maintable" class="dataTableAdditional m-2">
 		<thead>
 			<tr>
-        <!-- You HAVE to add an empty th here for correct implementation of the responsive plugin -->
-        <th></th>
-			  <th>{{ _('Item') }}</th>
-			  <th class="value">{{ _('Wert') }}</th>
+				<!-- You HAVE to add an empty th here for correct implementation of the responsive plugin -->
+				<th></th>
+				<th>{{ _('Item') }}</th>
+				<th class="value">{{ _('Wert') }}</th>
 			</tr>
 		</thead>
 		<tbody>
-			{% for item in items %}
-			  {% if p.has_iattr(item.conf, '<plugin_attribute>') %}
-				 <tr>
-				   <!-- You HAVE to add an empty td here for correct implementation of the responsive plugin -->
-				   <td></td>
-				   <td class="py-1" id="{{ item._path }}">{{ item._path }}</td>
-				   <td class="py-1" id="{{ item._path }}_value">{{ item() }}</td>
-				 </tr>
-			  {% endif %}
+			{% for path, value in item_values.items() %}
+				<tr>
+					<!-- You HAVE to add an empty td here for correct implementation of the responsive plugin -->
+					<td></td>
+					<td class="py-1" id="{{ path }}">{{ path }}</td>
+					<td class="py-1" id="{{ path }}_value">{{ value }}</td>
+				</tr>
 			{% endfor %}
 		</tbody>
 	</table>
-  <!-- remove this div if not needed -->
-  <div class="m-2">
-    Etwaige Informationen unterhalb der Tabelle (optional)
-  </div>
-
 {% endblock bodytab1 %}
-
-
-<!--
-	Content block for the second tab of the Webinterface
--->
-{% set tab2title = "<strong>" ~ p.get_shortname() ~ " Geräte</strong> (" ~ device_count ~ ")" %}
-{% block bodytab2 %}
-{% endblock bodytab2 %}
-
-
-<!--
-	Content block for the third tab of the Webinterface
-	If wanted, a title for the tab can be defined as:
-		{% set tab3title = "<strong>" ~ p.get_shortname() ~ " Geräte</strong>" %}
-
-	It has to be defined before (and outside) the block bodytab3
--->
-{% block bodytab3 %}
-{% endblock bodytab3 %}
-
-
-<!--
-	Content block for the fourth tab of the Webinterface
-	If wanted, a title for the tab can be defined as:
-		{% set tab4title = "<strong>" ~ p.get_shortname() ~ " Geräte</strong>" %}
-
-	It has to be defined before (and outside) the block bodytab4
--->
-{% block bodytab4 %}
-{% endblock bodytab4 %}

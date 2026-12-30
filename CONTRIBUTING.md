@@ -40,7 +40,7 @@ Nachschlagewerk dienen:
 
 | Verzeichnis | Beschreibung |
 |---|---|
-| `dev/sample_plugin/` | Einfaches SmartPlugin-Grundgerüst mit Webinterface und allen Pflichtmethoden |
+| `dev/sample_plugin/` | Funktionierendes SmartPlugin mit simuliertem Gerät: Abfrage, Senden, Gerät nicht erreichbar, Webinterface, Tests |
 | `dev/sample_mqttplugin/` | MqttPlugin mit Subscription-Beispiel und Webinterface |
 | `dev/sample_smartdevice_plugin/` | SmartDevicePlugin mit vollständiger `commands.py`-Referenz |
 | `dev/sample_smartdevice_standalone_plugin/` | SmartDevicePlugin mit Standalone-Modus (z.B. für Geräteabfragen ohne laufendes shNG) |
@@ -52,7 +52,10 @@ Beim Kopieren eines Beispiels nach `plugins/mein_plugin/`:
 - Klassen- und Dateinamen anpassen
 - `classname` in `plugin.yaml` entsprechend setzen
 - `PLUGIN_VERSION` und `version` in `plugin.yaml` synchron halten
-- Import in `tests/test_contract.py` von `dev.sample_*` auf `plugins.mein_plugin` umstellen
+- In allen Dateien unter `tests/` die Importe und Pfade von `dev.sample_*` bzw. `dev/sample_*` auf `plugins.mein_plugin`
+  bzw. `plugins/mein_plugin` umstellen
+- In `dev/sample_plugin` sind die Stellen, an denen eigener Code hingehört, mit `REPLACE` markiert. `device.py` durch
+  den Code für das eigene Gerät ersetzen
 
 Wie die einzelnen Teile in einem echten Plugin zusammenspielen, zeigen diese Plugins:
 

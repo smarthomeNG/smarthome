@@ -22,7 +22,7 @@ class TestSamplePauseItem(unittest.TestCase):
             'dev.sample_plugin',
             'SamplePlugin',
             ITEMS,
-            params={'pause_item': 'dev.pause', 'param3': 'x'},
+            params={'pause_item': 'dev.pause', 'host': 'demo'},
         )
         self.plugin = self.rig.plugin
         self.pause = self.rig.item('dev.pause')
