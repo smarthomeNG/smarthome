@@ -1065,7 +1065,10 @@ class SmartPlugin(SmartObject, Utils):
 
     def _sibling_confignames(self) -> set[str]:
         """
-        Return the plugin.yaml section names of the other loaded instances of this plugin
+        Return the plugin.yaml section names of the other instances of this plugin
+
+        Sections that are not loaded (e.g. ``plugin_enabled: false``) are included, so that the items of a disabled
+        instance are not taken over by the default instance.
 
         :return: section names, empty if the plugin registry is not available
         """
@@ -1074,11 +1077,12 @@ class SmartPlugin(SmartObject, Utils):
         plugins = Plugins.get_instance()
         if plugins is None:
             return set()
-        return {
+        loaded = {
             plugin.get_configname()
             for plugin in plugins.return_plugins()
             if isinstance(plugin, SmartPlugin) and plugin is not self and plugin.get_shortname() == self.get_shortname()
         }
+        return loaded | plugins.get_sibling_section_names(self._configname)
 
     @staticmethod
     def __item_instances(conf: Mapping[str, Any]) -> Collection[str]:
@@ -1137,7 +1141,7 @@ class SmartPlugin(SmartObject, Utils):
         The attribute is found under one of the following keys, the first one that exists in *conf* wins:
 
         1. ``attr@<instance>`` (``attr`` for the default instance), unless the item's ``instance`` names the
-           ``plugin.yaml`` section of another instance of this plugin
+           ``plugin.yaml`` section of another instance of this plugin, loaded or not
         2. ``attr@<section>``, with the name of the ``plugin.yaml`` section of this plugin instance (see
            :meth:`get_configname`); this also matches if the plugin is the default instance
         3. ``attr@*``

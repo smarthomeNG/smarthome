@@ -139,6 +139,8 @@ werden. Es gilt für das Item und alle darunter liegenden Items, solange sie kei
            avm_data_type: wan_connection_status    # gilt als avm_data_type@fb7490
 
 - Ein Attribut ohne ``@<instance>`` gehört dann zu der genannten Instanz und nicht mehr zur Standard-Instanz.
+  Das gilt auch, wenn die genannte Instanz mit ``plugin_enabled: false`` abgeschaltet ist: Ihre Items bleiben dann ohne
+  Plugin, bis sie wieder geladen wird.
 - Mit ``instance: default`` wird wieder die Standard-Instanz verwendet.
 - Items, die Attribute mehrerer Plugins mit benannten Instanzen nutzen, geben eine Liste an:
   ``instance: [fb7490, broker1]``. Jedes Plugin nutzt den Eintrag, der zu einem seiner Abschnitte passt.

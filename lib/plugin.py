@@ -137,6 +137,7 @@ class Plugins:
 
         self._plugins_count = {}
         self._section_names: set[str] = set()
+        self._plugin_of_section: dict[str, str] = {}
         self.threads_early = []
         self.threads_late = []
 
@@ -300,6 +301,7 @@ class Plugins:
         for name in [name for name, section in conf.items() if not isinstance(section, dict)]:
             logger.error(f"Plugin configuration section '{name}' has no parameters, the section is ignored")
             del conf[name]
+        self._plugin_of_section = {name: self._section_plugin_name(section).lower() for name, section in conf.items()}
         old_count = self._plugins_count
         self._plugins_count = self._count_plugin_usage(conf)
         notices = self._unnamed_instance_notices(old_count, conf)
@@ -312,6 +314,19 @@ class Plugins:
         Return the names of all sections of the plugin configuration, including disabled ones
         """
         return set(self._section_names)
+
+    def get_sibling_section_names(self, section: str) -> set[str]:
+        """
+        Return the names of the other sections of the plugin configuration that use the same plugin, including
+        disabled ones
+
+        :param section: name of a section
+        :return: section names, empty if the section is not part of the plugin configuration
+        """
+        plugin = self._plugin_of_section.get(section)
+        if plugin is None:
+            return set()
+        return {name for name, other in self._plugin_of_section.items() if other == plugin and name != section}
 
     @classmethod
     def _class_override(cls, plg_conf: dict) -> tuple[str, str]:
