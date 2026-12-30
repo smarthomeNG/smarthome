@@ -28,6 +28,16 @@ class TestInstanceCountIgnoresDisabledSections(unittest.TestCase):
     def test_disabled_section_is_not_loaded(self):
         self.assertIsNone(self.plugins.get_pluginthread('lone_disabled'))
 
+    def test_items_of_the_disabled_section_are_not_taken_over_by_the_loaded_one(self):
+        plugin = self.plugins.return_plugin('lone_enabled')
+        self.assertTrue(plugin.has_iattr({'wol_mac': 1}, 'wol_mac'))
+        self.assertTrue(plugin.has_iattr({'wol_mac': 1, 'instance': ['lone_enabled']}, 'wol_mac'))
+        self.assertFalse(plugin.has_iattr({'wol_mac': 1, 'instance': ['lone_disabled']}, 'wol_mac'))
+
+    def test_disabled_section_is_a_sibling(self):
+        self.assertEqual(self.plugins.get_sibling_section_names('lone_enabled'), {'lone_disabled'})
+        self.assertEqual(self.plugins.get_sibling_section_names('unknown'), set())
+
 
 class TestInvalidSection(unittest.TestCase):
     """A section without parameters is reported and does not keep the other sections from being loaded."""
@@ -46,6 +56,7 @@ class TestInvalidSection(unittest.TestCase):
                 self.assertIsNotNone(plugins.return_plugin('second'))
                 self.assertIn("'broken'", logs.output[0])
                 self.assertIn('broken', plugins.get_section_names())
+                self.assertEqual(plugins.get_sibling_section_names('second'), set())
 
 
 SECOND_SECTION = """
@@ -74,6 +85,14 @@ class TestRefreshPluginConfig(unittest.TestCase):
     def _add_second_section(self):
         with open(self.tmpdir + '/plugin.yaml', 'a', encoding='utf8') as f:
             f.write(SECOND_SECTION)
+
+    def test_refresh_updates_siblings_and_ignores_sections_of_other_plugins(self):
+        self._add_second_section()
+        with open(self.tmpdir + '/plugin.yaml', 'a', encoding='utf8') as f:
+            f.write('other:\n    plugin_name: knx\n    plugin_enabled: false\n')
+        self.plugins.refresh_plugin_config()
+        self.assertEqual(self.plugins.get_sibling_section_names('lone_enabled'), {'lone_disabled', 'second'})
+        self.assertEqual(self.plugins.get_sibling_section_names('other'), set())
 
     def test_refresh_counts_section_added_after_startup(self):
         self._add_second_section()
