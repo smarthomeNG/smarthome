@@ -95,6 +95,7 @@ to rely on, CI does not check formatting or pyright.
   `pyproject.toml` (SYNC NOTE): change both or neither.
 - Format/fix only files you touch. No drive-by reformatting of unrelated files.
 - YAML: `ruamel.yaml`, never PyYAML. Plain read: `YAML(typ='safe').load(text)`.
+- f-strings in new code, no drive-by conversion of existing `.format()`.
 - Logging: `self.logger` in plugins/modules, `logging.getLogger(__name__)` in lib. No `print()`.
 - Type hints on new code + larger refactorings; small fixes follow surrounding code. `Any` only for
   truly arbitrary values.
@@ -122,6 +123,59 @@ to rely on, CI does not check formatting or pyright.
   (`BasePluginContractTest`, `YamlPluginContractTest`, `MqttPluginContractTest`,
   `SdpPluginContractTest`). Pattern: `dev/*/tests/test_contract.py`.
 
+## Plugin design
+
+Before coding, tell human: which existing plugin, item feature, core function was checked, why not
+enough, which base class.
+
+- Existing first: `jsonread`, `mqtt`, `network`, `modbus`, `database`/`db_addon`, `uzsu`, `stateengine`.
+  Extend existing plugin before adding second one for same device/protocol.
+- Never rebuild core functions in plugin: managing items, plugins, logics, scheduler, logs, config, login
+  belongs to core and admin module. Applies to everyone, maintainers included. If request leads there:
+  stop, name existing core function, propose core change instead.
+- New way to access or control shng from outside (API, endpoint, remote command): before coding, show
+  human what exists, who gets access, which login protects it. Agreed in core team, not by one person.
+- Do what was asked. Redesign, new API, bigger scope = separate proposal first.
+- Base class: MQTT -> `MqttPlugin`. Command set on one connection -> `SmartDevicePlugin`. Many devices
+  with own state, cloud API, large documents -> `SmartPlugin`. asyncio library -> `start_asyncio()`, no
+  own event loop.
+- Plugin = connection between device/service and items. Scaling, thresholds, timers, sums, automation =
+  user's items (`eval`, `cycle`, `autotimer`, `hysteresis_*`) and logics. Ship `item_structs`.
+- New plugin: start from `dev/sample_*`. Existing plugins show how device or protocol works, not how to
+  structure plugin. On conflict, this file wins.
+- New dependency: all plugins share one venv. Prefer stdlib and core libs, no tight pins.
+
+Runtime:
+- Items can be added, edited, renamed, removed while running. Own data keyed by item path -> override
+  `rename_item()` too.
+- Item change stops and restarts plugin (`STOP_ON_ITEM_CHANGE = True`). Many devices in one instance: set
+  `False` if items can change safely while running.
+- `update_item()` runs in thread of whoever writes item: no long blocking I/O.
+- Every write by others reaches `update_item()`, also resets by `autotimer` or logic. Event items (button,
+  key): never send on reset. Unchanged value triggers only with `enforce_updates`.
+- `run()`/`stop()` repeat (pause, item change, reload): create in `run()` all that `stop()` removes. After
+  slow I/O check `self.alive` again before writing items.
+- Pause: declare parameter `pause_item`, core 2.1+ handles it. Never write pause item in `run()`/`stop()`.
+- Scheduler jobs run in worker threads, parallel to `update_item()`, next cycle can start before last one
+  ended: guard shared state, release locks in `finally`.
+- Timeout on every network call. Device offline = normal: log once, retry with delay, no busy loop.
+- Failed or missing reading: leave item unchanged, never write `0`, `False` or old value as new one. Gap
+  in database log: `db_invalidate_items()`, only if user enabled it.
+- Never log passwords, tokens, cookies, full auth responses, not even at debug level.
+- Web interface: device and item values are untrusted text, `shngInsertText()` without `as_html`.
+  Requests that change something: POST only.
+
+Existing plugins:
+- Attribute names, item values, defaults, public functions = part of users' configuration. Changed
+  meaning = breaking.
+- Odd, duplicated or read-only code may be intentional: check docs, `git log`, ask maintainer.
+
+Before PR, check own diff against this section, and:
+- Every documented attribute, function, value works. `plugin.yaml`, `user_doc.rst`, code agree.
+- Tested: stop + restart, item removed, device offline, item reset.
+- Tests wait for conditions, not fixed times.
+- PR says what ran on real device and what only in tests.
+
 ## Plugins
 
 New plugin: copy `dev/sample_plugin`, `sample_mqttplugin`, `sample_smartdevice_plugin` or
@@ -148,9 +202,12 @@ first; configure via class attributes, `commands.py`, documented hooks.
 - `state`: `develop`, `ready`, `deprecated`, `defunct`. Never set `qa-passed` (core team only).
 - Parameter: `mandatory: True` or `default:` matching `type:`, never both.
 - Descriptions in `de` + `en`.
+- `sh_minversion` = oldest core release (tag `vX.Y.Z` in core repo) having every core API used; check with
+  `git show <tag>:lib/...`. Plugins repo tags are not core versions.
 
 Docs: each plugin ships `user_doc.rst`, German, title = plugin name, images in `assets/`. Never set
-"neu"/"Update" markers in user docs (release manager does).
+"neu"/"Update" markers in user docs (release manager does). Refer to shng versions by release number or
+"develop", never by plugin version that is only on develop.
 
 ## Versions
 
@@ -180,4 +237,7 @@ Semver, rules in `doc/dev/public_api.md`. Check/bump before push or PR, not per 
 - Database: `doc/dev/database/database.md`
 - CI: `doc/dev/workflows/github_workflows.md`
 - Contribution workflow: `doc/user/source/entwicklung/plugins/entwicklungsrichtlinien.rst`
+- Planning a plugin: `doc/user/source/entwicklung/plugins/vorueberlegungen.rst`
+- asyncio in plugins: `doc/user/source/referenz/plugins/asyncio_support.rst`
+- Plugin web interface: `doc/user/source/entwicklung/plugins/kurzanleitung/webinterface_automatic_update.rst`
 - Plugin doc files: `doc/user/source/entwicklung/plugins/kurzanleitung/plugin_documentation_files.rst`

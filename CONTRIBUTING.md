@@ -54,6 +54,14 @@ Beim Kopieren eines Beispiels nach `plugins/mein_plugin/`:
 - `PLUGIN_VERSION` und `version` in `plugin.yaml` synchron halten
 - Import in `tests/test_contract.py` von `dev.sample_*` auf `plugins.mein_plugin` umstellen
 
+Wie die einzelnen Teile in einem echten Plugin zusammenspielen, zeigen diese Plugins:
+
+| Thema | Plugin | Einstieg |
+|---|---|---|
+| Zyklische Abfrage, Gerät nicht erreichbar, asyncio | `snmp` | `run()`, `poll_device()`, `_update_items()`, `_set_reachable()` |
+| MQTT-Geräte, Zuordnung von Nachrichten zu Items | `shelly` | `parse_item()`, `update_items_with_mapping()`, `update_item()` |
+| Gerät mit festem Befehlssatz (SmartDevicePlugin) | `epson`, danach `lms` | `commands.py` |
+
 ---
 
 ## 1. Voraussetzungen
@@ -172,12 +180,12 @@ class MeinPlugin(SmartPlugin):
 ### `__init__` — Initialisierung
 
 ```python
-def __init__(self, sh, host='localhost', port=80, **kwargs):
+def __init__(self, sh, **kwargs):
     super().__init__()
 
-    # Parameter lesen und prüfen
-    self.host = self.get_parameter_value('host') or host
-    self.port = int(self.get_parameter_value('port') or port)
+    # Parameter lesen: Typ und Standardwert sind in plugin.yaml festgelegt
+    self.host = self.get_parameter_value('host')
+    self.port = self.get_parameter_value('port')
 
     # Prüfen, ob alle notwendigen Parameter vorhanden sind
     if not self.host:
@@ -343,8 +351,8 @@ def unparse_item(self, item):
     return super().unparse_item(item)
 ```
 
-**Wichtig:** `super().unparse_item(item)` muss aufgerufen werden, sonst bleibt die in `parse_item()`
-über `return self.update_item` registrierte Benachrichtigung für das Item bestehen.
+**Wichtig:** `super().unparse_item(item)` immer aufrufen, damit auch die Basisklasse aufräumen kann. Die
+in `parse_item()` über `return self.update_item` registrierte Benachrichtigung entfernt `remove_item()`.
 `remove_item()` **nicht** überschreiben — diese Methode ist Teil des generischen Kern-Vertrags
 (`add_item`/`remove_item`) und ruft `unparse_item()` bereits an der richtigen Stelle auf. Aktuell wird
 das beim Entladen eines Plugins (`unload_plugin`) für jedes registrierte Item ausgelöst — perspektivisch
@@ -684,49 +692,56 @@ plugins/
 ```python
 # commands.py
 commands = {
-    'Licht': {
-        'An': {
-            'opcode':    '0x01',
-            'read':      True,
-            'write':     True,
-            'item_type': 'bool',
-            'dev_datatype': 'DT_Bool',
-        },
-        'Helligkeit': {
-            'opcode':    '0x02',
-            'read':      True,
-            'write':     True,
+    'licht': {
+        'helligkeit': {
+            'read': True,
+            'write': True,
+            'read_cmd': 'DIM?',
+            'write_cmd': 'DIM {VALUE}',
             'item_type': 'num',
-            'dev_datatype': 'DT_Byte',
+            'dev_datatype': 'int',
+            'reply_pattern': r'^DIM=(\d+)$',
+            'cmd_settings': {'valid_min': 0, 'valid_max': 100},
+        },
+        'szene': {
+            'read': True,
+            'write': True,
+            'read_cmd': 'SCENE?',
+            'write_cmd': 'SCENE {VALUE}',
+            'item_type': 'str',
+            'dev_datatype': 'str',
+            'reply_pattern': r'^SCENE=(\w+)$',
         },
     },
 }
 ```
 
+`reply_pattern` ordnet eine Antwort dem Befehl zu, die Klammer liefert den Wert.
+
 ### Minimale Plugin-Klasse
 
+Verbindung und Protokoll werden als Klassenattribute deklariert. `__init__()`, `run()` und `stop()` bringt
+SDP mit:
+
 ```python
+from lib.model.sdp.command import SDPCommandParseStr
+from lib.model.sdp.declarations import TransportRule
+from lib.model.sdp.globals import CONN_NET_TCP_CLI
 from lib.model.smartdeviceplugin import SmartDevicePlugin
 
-class MeinSdpPlugin(SmartDevicePlugin):
 
-    PLUGIN_VERSION    = '1.0.0'
+class MeinSdpPlugin(SmartDevicePlugin):
+    PLUGIN_VERSION = '1.0.0'
     ALLOW_MULTIINSTANCE = True
 
-    def __init__(self, sh, **kwargs):
-        super().__init__(sh, **kwargs)
-        # Verbindungsparameter (host, port etc.) werden von SDP automatisch
-        # aus plugin.yaml gelesen — kein eigenes Auslesen nötig
-
-    def run(self):
-        # SDP übernimmt den Verbindungsaufbau
-        super().run()        # WICHTIG
-        self.alive = True
-
-    def stop(self):
-        self.alive = False
-        super().stop()       # WICHTIG
+    TRANSPORTS = (TransportRule(CONN_NET_TCP_CLI, requires='host'),)
+    COMMAND_CLASS = SDPCommandParseStr
+    LINE_TERMINATED = True
 ```
+
+Alle Attribute, Befehlsschlüssel und Hooks beschreibt die
+[SDP-Anleitung](doc/dev/sdp/sdp_plugin_guide.de.md), ein vollständiges Beispiel das
+[Tutorial](doc/dev/sdp/sdp_commands_tutorial.de.md).
 
 ### Item-Attribute in plugin.yaml für SDP
 
@@ -737,7 +752,7 @@ item_attributes:
     ex_command:
         type: str
         description:
-            de: 'Gerätebefehl (z. B. "Licht.An")'
+            de: 'Gerätebefehl (z. B. "licht.helligkeit")'
     ex_read:
         type: bool
         description:
@@ -759,18 +774,18 @@ class TestMeinSdpPlugin(BasePluginContractTest, SdpPluginContractTest):
     PLUGIN_CLASS       = MeinSdpPlugin
     PLUGIN_INIT_PARAMS = {'host': '127.0.0.1', 'port': 2101}
     SDP_ITEM_ATTR_SETS = [
-        {'ex_command': 'Licht.An', 'ex_write': True},
-        {'ex_command': 'Licht.Helligkeit', 'ex_read': True},
+        {'ex_command': 'licht.helligkeit', 'ex_write': True},
+        {'ex_command': 'licht.szene', 'ex_read': True},
     ]
 ```
 
-`SdpPluginContractTest` verwendet automatisch `conn_type: ''` (Null-Verbindung), damit kein echtes Gerät benötigt wird.
+`SdpPluginContractTest` verwendet automatisch die Null-Verbindung, damit kein echtes Gerät benötigt wird.
 
 > **💡 Hinweis für erfahrene Python-Entwickler**  
 > SDP trennt Verbindung, Protokoll und Befehlsverarbeitung in drei unabhängige Schichten:
 > `SDPConnection` (Transport), `SDPProtocol` (Framing) und `SDPCommands`/`SDPCommand`
 > (Datentransformation). Eigene Datentypkonverter erben von `SDPDataType` und werden
-> in `commands.py` via `dev_datatype: 'DT_MeinTyp'` referenziert.
+> in `commands.py` ohne Präfix referenziert: `DT_meintyp` als `dev_datatype: 'meintyp'`.
 > `reply_pattern` in der Befehlsdefinition ist ein regulärer Ausdruck; Capture Groups
 > werden als Gerätewert interpretiert. Lookup-Tabellen (`lookup`) übersetzen zwischen
 > Gerätecodes und Item-Werten bidirektional.

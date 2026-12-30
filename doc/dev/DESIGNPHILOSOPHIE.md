@@ -167,6 +167,24 @@ die Ausdrucksfreiheit die Priorität ist.
 
 ---
 
+## Grundregeln für Änderungen an Items und Plugins
+
+Aus diesen Entscheidungen folgen vier Regeln für die Weiterentwicklung des Kerns und der Plugins:
+
+- **`eval`, `on_change` und `on_update` bleiben freies Python.** Keine eigene Ausdruckssprache, keine
+  Einschränkung auf erlaubte Funktionen. Werkzeuge, die Referenzen im Text suchen, sind eine Hilfe ohne
+  Vollständigkeitsgarantie.
+- **Ein Item bleibt nach außen ein einziges Objekt.** Wert, Konfiguration und Verhalten gehören zusammen. Den Code
+  intern auf mehrere Module aufzuteilen, ist davon nicht berührt.
+- **Neue Methoden, die der Kern bei Plugins aufruft, sind optional.** Entweder bringt `SmartPlugin` ein sinnvolles
+  Standardverhalten mit, oder der Kern prüft mit `hasattr()`, ob ein Plugin die Methode hat, nicht mit
+  `try`/`except`. Bestehende Plugins funktionieren ohne Anpassung weiter.
+- **Kosten, die mit der Anzahl der Items wachsen, werden offen benannt.** Das gilt besonders, wenn sie auch dann
+  anfallen, wenn zur Laufzeit keine Items geändert werden. Sie gehören in die Beschreibung des Pull Requests, damit
+  darüber entschieden werden kann.
+
+---
+
 ## Fazit: was SmartHomeNG ausmacht
 
 Die Stärken und die Schwächen von SmartHomeNG entstehen aus derselben Designentscheidung: der Verschmelzung
