@@ -176,6 +176,14 @@ class TestInstances(InstallationTestCase):
 
         self.assertEqual('s:\n    se_item_x@se_a: foo\n    se_item_x@se_b: bar\n', self.read('etc/items/s.yaml'))
 
+    def test_instance_name_with_the_default_switch_off_or_next_to_a_disabled_default_section(self):
+        off, marked = {'default_instance': False}, {'default_instance': True}
+        name = tool.InstancesChecker.new_instance
+        self.assertEqual('a', name('a', off, [off, {}], [off, {}]))
+        self.assertEqual('', name('a', off, [off], [off]))
+        self.assertEqual('a', name('a', {}, [{}], [{}, marked]))
+        self.assertEqual('', name('a', marked, [marked, {}], [marked, {}]))
+
     def test_two_sections_with_the_same_instance_cannot_be_fixed(self):
         self.write(
             'etc/plugin.yaml',
@@ -277,6 +285,7 @@ class TestItemInstance(InstallationTestCase):
                 plugin_name: beolink
             """,
         )
+        self.write('etc/items/wan.yaml', 'wan:\n    instance: beo_1\n    avm_data_type: uptime\n')
 
         self.assertEqual([], self.run_check('item-instance'))
 
@@ -310,11 +319,31 @@ class TestItemInstance(InstallationTestCase):
         self.assertEqual(1, len(backups))
         self.assertIn('avm_data_type: uptime', backups[0].read_text())
 
-    def test_instance_naming_the_unnamed_section_or_nothing_known_is_left_alone(self):
-        for name in ('fritzbox_2', 'knx', 'nosuch', 'default'):
+    def test_instance_naming_the_unnamed_section_is_left_alone(self):
+        for name in ('fritzbox_2', 'FritzBox_2', 'knx', 'default'):
             with self.subTest(instance=name):
                 self.write('etc/items/wan.yaml', f'wan:\n    instance: {name}\n    avm_data_type: uptime\n')
                 self.assertEqual([], self.run_check('item-instance'))
+
+    def test_instance_naming_no_section_is_reported_not_changed(self):
+        text = 'wan:\n    instance: nosuch\n    avm_data_type: uptime\n'
+        self.write('etc/items/wan.yaml', text)
+
+        findings = self.run_check('item-instance', fix=True)
+
+        self.assertEqual([(2, False)], [(f.line, f.fixable) for f in findings])
+        self.assertIn("'nosuch'", findings[0].message)
+        self.assertEqual(text, self.read('etc/items/wan.yaml'))
+
+    def test_bare_attributes_below_a_disabled_section_keep_the_default_instance(self):
+        config = self.read('etc/plugin.yaml')
+        config = config.replace('instance: fb6360\n', 'instance: fb6360\n    plugin_enabled: false\n')
+        self.write('etc/plugin.yaml', config)
+        self.write('etc/items/wan.yaml', 'wan:\n    instance: fritzbox_1\n    avm_data_type: uptime\n')
+
+        self.run_check('item-instance', fix=True)
+
+        self.assertIn('avm_data_type@fritzbox_2: uptime', self.read('etc/items/wan.yaml'))
 
     def test_instance_name_of_1x_is_renamed_to_the_section_and_bare_attributes_are_kept(self):
         self.write('etc/items/wan.yaml', "wan:\n    instance: 'fb6360'\n    avm_data_type: uptime\n")

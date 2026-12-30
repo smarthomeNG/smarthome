@@ -19,7 +19,7 @@ Checks:
     items and binds the attributes of the plugin whose section it names; before, only structs used it. A plugin
     attribute without ``@<instance>`` under an ``instance`` that names a section other than the unnamed instance of
     its plugin gets ``@<section of the unnamed instance>``, so that it keeps its binding. An ``instance`` that holds
-    the instance name of 1.x is renamed to the section name. Skipped when ``etc/smarthome.yaml`` sets
+    the instance name of 1.x is renamed to the section name, one that names no section is reported. Skipped when ``etc/smarthome.yaml`` sets
     ``legacy_instances``.
 ``plugin-alias``
     ``sh.<section>`` accesses to plugins become ``sh.plugins.<section>``.
@@ -60,7 +60,7 @@ import sys
 import time
 import tokenize
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Protocol
@@ -470,9 +470,26 @@ class InstancesChecker:
         return '' if instance == 'default' else instance.lower()
 
     @staticmethod
-    def new_instance(name: str, section: Mapping, count: int) -> str:
-        """Instance name as determined since 2.0 for a section of a plugin that is used by *count* sections."""
-        if 'default_instance' in section or section.get('instance', 'foo') == 'default' or count == 1:
+    def is_default(section: Mapping) -> bool:
+        """True if the section is marked as the default instance."""
+        value = section.get('default_instance', True)
+        switch = value is None or str(value).strip().lower() not in ('false', '0', 'no', 'n', 'f', 'off', '')
+        return section.get('instance') == 'default' or ('default_instance' in section and switch)
+
+    @classmethod
+    def new_instance(
+        cls, name: str, section: Mapping, enabled: Sequence[Mapping], configured: Sequence[Mapping]
+    ) -> str:
+        """
+        Instance name of a section as determined by SmartHomeNG
+
+        :param name: name of the section
+        :param section: the section
+        :param enabled: enabled sections of the same plugin
+        :param configured: all sections of the same plugin
+        """
+        lone = len(enabled) == 1 and not any(cls.is_default(other) for other in configured)
+        if cls.is_default(section) or lone:
             return ''
         return name.lower()
 
@@ -513,6 +530,7 @@ class InstancesChecker:
         set_default: list[str] = []
         renames: dict[str, dict[str, str]] = {}
         for plugin, names in by_plugin.items():
+            configured = [s for s in sections.values() if isinstance(s, Mapping) and plugin_name_of(s) == plugin]
             by_legacy: dict[str, list[str]] = {}
             for name in names:
                 by_legacy.setdefault(self.legacy_instance(enabled[name]), []).append(name)
@@ -531,7 +549,7 @@ class InstancesChecker:
             for name in names:
                 section = enabled[name]
                 legacy = self.legacy_instance(section)
-                new = self.new_instance(name, section, len(names))
+                new = self.new_instance(name, section, [enabled[n] for n in names], configured)
                 if legacy == new or len(by_legacy[legacy]) > 1:
                     continue
                 if legacy == '':
@@ -611,7 +629,7 @@ class ItemInstanceChecker:
 
     @dataclass
     class Index:
-        """The enabled ``plugin.yaml`` sections and which plugin owns which item attribute."""
+        """The ``plugin.yaml`` sections and which plugin owns which item attribute."""
 
         sections: Mapping[str, Mapping]
         attributes: dict[str, str]
@@ -632,20 +650,24 @@ class ItemInstanceChecker:
             if value in self.sections:
                 return [value]
             legacy = value.strip().lower()
-            return [n for n, s in self.sections.items() if legacy and InstancesChecker.legacy_instance(s) == legacy]
+            spelled = [n for n in self.sections if n.lower() == legacy]
+            if len(spelled) == 1:
+                return spelled
+            named = [n for n, s in self.sections.items() if legacy and InstancesChecker.legacy_instance(s) == legacy]
+            return [n for n in named if is_enabled(self.sections[n])] or named
 
         def unnamed(self, plugin: str) -> list[str]:
-            """Sections of the plugin that have the unnamed instance (the carriers of bare attributes)."""
+            """Enabled sections of the plugin that have the unnamed instance (the carriers of bare attributes)."""
             return [
                 n
-                for n, s in self.sections.items()
+                for n, s in enabled_sections(self.sections).items()
                 if plugin_name_of(s) == plugin and InstancesChecker.legacy_instance(s) == ''
             ]
 
     def index(self, project: Project, sections: Mapping) -> Index:
-        """Build the :class:`Index` of the enabled sections."""
+        """Build the :class:`Index` of the sections; attributes belong to the plugins of enabled sections only."""
         enabled = enabled_sections(sections)
-        index = self.Index(enabled, {}, [])
+        index = self.Index({n: s for n, s in sections.items() if isinstance(s, Mapping)}, {}, [])
         helper = InstancesChecker()
         for plugin in {plugin_name_of(s) for s in enabled.values()} - {''}:
             attributes, prefixes = helper.plugin_attributes(project, plugin)
@@ -709,7 +731,13 @@ class ItemInstanceChecker:
             resolved = index.resolve(name)
             if len(resolved) > 1:
                 report(line, f"instance '{name}' names the sections {', '.join(resolved)}", None)
-            elif resolved and resolved[0] != name:
+            elif not resolved and name.strip().lower() not in ('', 'default', 'none'):
+                message = (
+                    f"instance '{name}' names no section of etc/plugin.yaml; no plugin reads the attributes without "
+                    f'@instance of this item and its children any more. Correct or remove it'
+                )
+                report(line, message, None)
+            elif resolved and resolved[0].lower() != name.strip().lower():
                 edit = None
                 if not isinstance(value, list):
                     quote = lines[line][column] if lines[line][column : column + 1] in ('"', "'") else ''

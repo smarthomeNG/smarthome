@@ -35,7 +35,8 @@ Die Prüfungen:
 |                   | ``@<instanz>`` der genannten Instanz zu. Ein solches Attribut, das bisher zur Standard-Instanz  |
 |                   | gehörte, wird zu ``attr@<Abschnitt der Standard-Instanz>``. Ein ``instance`` mit dem Instanz-   |
 |                   | namen aus 1.x wird zum Abschnittsnamen. Nur gemeldet werden Attribute, bei denen das Ziel nicht |
-|                   | eindeutig ist, und structs, die unter einem ``instance`` verwendet werden.                      |
+|                   | eindeutig ist, structs, die unter einem ``instance`` verwendet werden, und ein ``instance``,    |
+|                   | das keinen Abschnitt der ``plugin.yaml`` nennt.                                                 |
 +-------------------+-------------------------------------------------------------------------------------------------+
 | ``plugin-alias``  | ``sh.<Abschnitt>`` wird zu ``sh.plugins.<Abschnitt>`` (in Logiken, Userfunctions und in Items). |
 |                   | Heißt ein Plugin-Abschnitt wie ein Top-Level Item, wird er nur gemeldet.                        |
