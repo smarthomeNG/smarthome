@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 420" font-family="Helvetica, Arial, sans-serif">
-  <rect width="680" height="420" fill="#f9f9f9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 448" font-family="Helvetica, Arial, sans-serif">
+  <rect width="680" height="448" fill="#f9f9f9"/>
 
   <text x="340" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#333">Database Schema</text>
 
@@ -93,10 +93,14 @@
   <text x="420" y="311" font-size="10" font-weight="bold" fill="#9c6e00">val_quality</text>
   <text x="530" y="311" text-anchor="middle" font-size="10" fill="#555">TINYINT  DEFAULT 0</text>
 
+  <line x1="400" y1="320" x2="640" y2="320" stroke="#eee" stroke-width="1"/>
+  <text x="420" y="339" font-size="10" fill="#333">compaction</text>
+  <text x="530" y="339" text-anchor="middle" font-size="10" fill="#555">BIGINT  (origin of the row)</text>
+
   <!-- indexes note -->
-  <line x1="400" y1="320" x2="640" y2="320" stroke="#dde" stroke-width="1"/>
-  <text x="520" y="338" text-anchor="middle" font-size="9" fill="#888">UNIQUE INDEX (item_id, time)</text>
-  <text x="520" y="353" text-anchor="middle" font-size="9" fill="#888">INDEX (item_id, changed)</text>
+  <line x1="400" y1="348" x2="640" y2="348" stroke="#dde" stroke-width="1"/>
+  <text x="520" y="366" text-anchor="middle" font-size="9" fill="#888">UNIQUE INDEX (item_id, time)</text>
+  <text x="520" y="379" text-anchor="middle" font-size="9" fill="#888">INDEX (item_id, changed)</text>
 
   <!-- FK relationship arrow -->
   <defs>
@@ -108,6 +112,6 @@
   <text x="330" y="105" text-anchor="middle" font-size="9" fill="#999">FK</text>
 
   <!-- val_quality legend -->
-  <rect x="60" y="380" width="560" height="30" rx="4" fill="#fff3cd" stroke="#f9ab00" stroke-width="1"/>
-  <text x="340" y="400" text-anchor="middle" font-size="10" fill="#9c6e00">val_quality: 0 = valid measurement (default)  ·  1 = no-data gap (all val_* NULL, excluded from aggregations)</text>
+  <rect x="60" y="404" width="560" height="30" rx="4" fill="#fff3cd" stroke="#f9ab00" stroke-width="1"/>
+  <text x="340" y="424" text-anchor="middle" font-size="10" fill="#9c6e00">val_quality: 0 = valid measurement (default)  ·  1 = no-data gap (all val_* NULL, excluded from aggregations)</text>
 </svg>

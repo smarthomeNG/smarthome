@@ -257,7 +257,7 @@ Left open, such a row is counted by reads as running to the end of the queried r
 The plugin manages two tables, named via `db_prefix` (default `log` and `item`), created and
 migrated by `lib.db.Database.setup()` against a versioned `_setup` dict — each version is one
 forward-only DDL statement, applied in ascending numeric order to any install below that version on
-every startup. Current version: **11**.
+every startup. Current version: **12**.
 
 ### `{prefix}item` — latest-value snapshot
 
@@ -302,7 +302,8 @@ CREATE TABLE {log} (
     val_num      REAL,
     val_bool     BOOLEAN,
     changed      BIGINT,      -- ms since epoch of last write
-    val_quality  TINYINT DEFAULT 0   -- v7, see §6
+    val_quality  TINYINT DEFAULT 0,  -- v7, see §6
+    compaction   BIGINT       -- v12, origin of the row, see §7
 );
 CREATE UNIQUE INDEX {log}_{item}_id_time    ON {log} (item_id, time);
 CREATE INDEX        {log}_{item}_id_changed ON {log} (item_id, changed);
@@ -433,8 +434,8 @@ unbounded time. Any other value replaces raw entries with **one compacted value 
 | `sum` | `SUM(val_num)` | num, bool |
 | `avg` | `AVG(val_num * duration) / AVG(duration)` | num, bool |
 | `min` / `max` | `MIN(val_num)` / `MAX(val_num)` | num, bool |
-| `integrate` | `SUM(val_num * duration)` | num, bool |
-| `duty_cycle` (legacy alias: `on`) | `SUM(val_bool * duration) / SUM(duration)` | bool only |
+| `integrate` | `SUM(val_num * duration)`, compacted rows: `SUM(val_num)` | num, bool |
+| `duty_cycle` (legacy alias: `on`) | `SUM(val_num * duration) / SUM(duration)` | bool only |
 | `countall` | `COUNT(*)` | any |
 | `first` / `last` | oldest/newest raw value as-is (`ORDER BY time ASC/DESC LIMIT 1`) | any, including str |
 
@@ -451,23 +452,36 @@ whole pass over all items between two of its slices.
 
 **Interval bounds** (`MaxageResolver.interval_bounds()`). Intervals of several whole hours start at local
 time (`24h`: at local midnight), all others are aligned to UTC. A day with a change to or from daylight
-saving time is really 23 or 25 hours long, but its compacted row still gets the nominal `duration`: that is
-what marks a row as already compacted (`oldest_time(exclude_duration=...)`), as the schema has no column for it.
-Known limits of this:
+saving time is 23 or 25 hours long, and so is the `duration` of its compacted row.
 
-- Reads weighting by duration are off by the hour on a day with such a change.
-- Rows compacted at UTC bounds by versions before 2.0.4 stay as they are. The last of them can overlap the first
-  interval at local time by the UTC offset, so that time counts twice, once per item.
-- A raw or carried row that lasts exactly one interval is taken for a compacted one. It is only aggregated if its
-  interval holds other raw rows, else it stays as it is.
+**Origin of a row** (`compaction` column, not part of `log_columns` and thus of the rows `readLogs()` returns):
+
+| Value | Meaning |
+|---|---|
+| `0` (`COMPACTION_RAW`) | value change recorded as it happened |
+| `> 0` | compacted, with an interval of that many ms (can differ from `duration`) |
+| `-1` (`COMPACTION_CONTINUED`) | rest of a value whose beginning has already been compacted |
+| `NULL` | written before schema v12; counts as compacted if `duration` is exactly one interval |
+
+`LogStore.oldest_uncompacted_time()` finds the next row to work on by it. A wider `database_maxage_interval`
+combines rows that are already compacted, a narrower one leaves them as they are. Limits of rows with `NULL`:
+
+- A raw one lasting exactly one interval is taken for a compacted one. It is only aggregated if its interval
+  holds other raw rows.
+- With another interval they are taken for raw ones, which makes `countall` and `integrate` wrong for them.
+
+`countall` of `str` items can't be combined with a wider interval either, as their count is stored as text: each
+compacted row counts as one entry.
+
+Rows compacted at UTC bounds by versions before 2.0.4 stay as they are. If the last of them reaches into the first
+interval at local time, the compacted row of that interval starts at its end (`LogStore.compacted_until()`).
 
 **Unbounded deletes** (`LogStore.delete_range()` without a cursor, e.g. clearing a history from the web
 interface) run in chunks of `delete_chunk_rows`, each in its own transaction, releasing the lock in between.
 
 **Compaction (`_compact_maxage()`)** proceeds oldest-first, one `database_maxage_interval`-sized
 bucket at a time, bounded by `max_aggregate_intervals` per call. There is no persisted resume
-cursor — the next interval to compact is always simply whatever raw data remains oldest for that
-item, so a crash or restart mid-compaction is self-healing by construction. Each interval's
+cursor — the next interval to compact is always the one holding the item's oldest uncompacted row, so a crash or restart mid-compaction is self-healing by construction. Each interval's
 aggregate/edge value is computed and its raw rows deleted inside the *same* `transaction()`
 (`delete_range()` does **not** exclude gaps here — see §6 — a gap row is still deleted alongside
 whatever real data shares its interval, since it contributed nothing to the aggregate but is still a
@@ -481,13 +495,14 @@ remainder is written back as a row starting at the interval's end (`_carried_ent
 pass picks it up. `sum`/`countall`/`integrate` do not carry a value over, as it would count more than
 once; `first` keeps meaning the first raw value.
 
-This only holds for closed rows. The item's active value has an open row, which is moved to the interval's
-end for every action (`reanchor_open()`), so the next interval finds it again. `BufferManager` follows the
-move; a row it does not know, e.g. after a restart, is recognized as in §4 and handed to it
-(`CrashRecovery.is_active_row()`). `avg`/`integrate`/`duty_cycle` only count the part of its time inside
-each interval, and for `min`/`max`/`last` it does apply to all of them.
-But `sum`/`countall` count it again in every interval it lasts through, and `first` takes it as the first raw
-value of the following ones. This affects a value that has been active for longer than `database_maxage`.
+The item's active value has an open row, which is moved to the interval's end for every action
+(`reanchor_open()`) and marked as continued, so the next interval finds it again. `avg`/`integrate`/`duty_cycle`
+only count the part of its time inside each interval, and for `min`/`max`/`last` it applies to all of them.
+`sum`/`countall`/`first` leave out continued rows, so a value only counts in the interval it began in, whether it
+is still active or not; an interval with nothing else in it gets no row. The buffer follows the move, including an
+entry that is waiting to close the row (`BufferManager.move_open_row()`); a row it does not know, e.g. after a
+restart, is recognized as in §4 (`CrashRecovery.is_active_row()`) and recorded there. No dump runs meanwhile, as it
+could have taken that entry out of the buffer already.
 
 Stale open rows (`duration IS NULL`, but not the item's active value) are closed at the item's next row
 before an interval is aggregated (`CrashRecovery.close_stale_between()`, same rule as §4). If no row of
