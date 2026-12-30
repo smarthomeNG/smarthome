@@ -29,6 +29,7 @@ import collections
 import re
 import contextlib
 import importlib
+import itertools
 
 from typing import OrderedDict
 
@@ -55,6 +56,10 @@ class DatabaseSetupError(Exception):
     setup() - stop scheduling further work against it rather than relying
     on setup() staying cheap to call.
     """
+
+
+# verify()/_connect(): leave the socket timeouts alone (None means "no timeout")
+_KEEP_TIMEOUTS = object()
 
 
 def _sh_db_query_timeout() -> int:
@@ -408,6 +413,16 @@ class Database:
 
     def connect(self):
         """Connects to the database"""
+        self._connect()
+
+    def _connect(self, probe_timeout=_KEEP_TIMEOUTS):
+        """
+        Open a new connection
+
+        :param probe_timeout: pymysql only - read/write timeout for the handshake, the new
+            connection keeps the configured timeouts afterwards. None disables the timeout for the
+            handshake, _KEEP_TIMEOUTS uses the configured ones throughout
+        """
         timeout = _sh_db_query_timeout()
         with _hang_watchdog(self.logger, self._name, 'connect() waiting for db lock', timeout):
             locked = self.lock(timeout=timeout)
@@ -418,7 +433,14 @@ class Database:
                 )
             )
         try:
-            self._conn = self._dbapi.connect(**self._params)
+            if probe_timeout is _KEEP_TIMEOUTS:
+                self._conn = self._dbapi.connect(**self._params)
+            else:
+                probe_params = {**self._params, 'read_timeout': probe_timeout, 'write_timeout': probe_timeout}
+                self._conn = self._dbapi.connect(**probe_params)
+                for name in ('read_timeout', 'write_timeout'):
+                    if hasattr(self._conn, f'_{name}'):
+                        setattr(self._conn, f'_{name}', self._params.get(name))
             if self._wal_mode:
                 self._apply_wal_mode_locked()
             else:
@@ -1039,7 +1061,32 @@ class Database:
             error_prefix=f'Can not execute query: {stmt} (args {args})',
         )
 
-    def verify(self, retry=5, delay=5, probe_timeout=5):
+    @contextlib.contextmanager
+    def _socket_timeouts(self, seconds):
+        """
+        Limit the open connection's pymysql socket timeouts while the block runs
+
+        The caller must hold self._fdb_lock. pymysql reads these private attributes on every
+        read/write, hence changing them on a live connection works; hasattr-guarded as they may
+        be renamed.
+
+        :param seconds: read/write timeout inside the block, None for no timeout, _KEEP_TIMEOUTS to
+            change nothing
+        """
+        conn = self._conn
+        saved = {}
+        if seconds is not _KEEP_TIMEOUTS:
+            for name in ('_read_timeout', '_write_timeout'):
+                if hasattr(conn, name):
+                    saved[name] = getattr(conn, name)
+                    setattr(conn, name, seconds)
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                setattr(conn, name, value)
+
+    def verify(self, retry=5, delay=5, probe_timeout: float | None = 5):
         """Verifies the connection status and reconnets if required
 
         The connected status of the connection will be checked by executing
@@ -1061,58 +1108,41 @@ class Database:
 
         probe_timeout (pymysql only, default 5s): a "SELECT 1" probe
         doesn't need the full db_query_timeout (60s default) a real query
-        gets. Overrides pymysql's read_timeout/write_timeout for the
-        duration of this call, then restores them (finally block below) -
-        including on an already-open connection, since pymysql applies
-        these fresh on every read/write rather than caching them at
-        connect time. hasattr-guarded: read_timeout is not part of
-        pymysql's public API and could be renamed in a future version, in
-        which case this silently no-ops instead of raising. Scoped to the
-        'pymysql' driver name, not the wider _pymysql_driver_names set -
-        MySQLdb/mysql.connector may name this attribute differently.
+        gets. Limits the handshake of a connection opened here and the probe
+        itself; the latter only while this thread holds the lock, so queries
+        of other threads and self._params keep the configured timeouts.
+        Scoped to the 'pymysql' driver name, not the wider
+        _pymysql_driver_names set - MySQLdb/mysql.connector may name the
+        connection attributes differently.
         """
-        is_pymysql = getattr(self._dbapi, '__name__', '') == 'pymysql'
-        saved_read_timeout = self._params.get('read_timeout') if is_pymysql else None
-        saved_write_timeout = self._params.get('write_timeout') if is_pymysql else None
-        if is_pymysql:
-            self._params['read_timeout'] = probe_timeout
-            self._params['write_timeout'] = probe_timeout
+        socket_timeout = probe_timeout if getattr(self._dbapi, '__name__', '') == 'pymysql' else _KEEP_TIMEOUTS
 
         attempts = 0
         last_reason = None
-        try:
-            while retry > 0:
-                attempts += 1
-                locked = False
+        while retry > 0:
+            attempts += 1
+            locked = False
 
-                try:
-                    if not self.connected():
-                        self.connect()
-                    elif is_pymysql:
-                        # Already-open connection: connect() won't run again
-                        # this time round, so the live socket's timeout (set
-                        # when it was originally opened) needs overriding
-                        # directly - see probe_timeout note above.
-                        if hasattr(self._conn, '_read_timeout'):
-                            self._conn._read_timeout = probe_timeout
-                        if hasattr(self._conn, '_write_timeout'):
-                            self._conn._write_timeout = probe_timeout
+            try:
+                if not self.connected():
+                    self._connect(socket_timeout)
 
-                    locked = self.lock(2)
+                locked = self.lock(2)
 
-                    if locked:
-                        # explicit cursor: fetchone(cur=None) now locks
-                        # internally, so a cur=None call from the same
-                        # thread would deadlock against itself.
-                        probe_cur = self.cursor()
-                        if probe_cur is None:
-                            # connection was closed by another thread in between
-                            # us verifying and using it
-                            last_reason = 'connection closed between connect() and lock() acquisition'
-                            self.logger.debug(f'Database [{self._name}]: {last_reason}, retrying')
-                            self.release()
-                            retry = retry - 1
-                        else:
+                if locked:
+                    # explicit cursor: fetchone(cur=None) now locks
+                    # internally, so a cur=None call from the same
+                    # thread would deadlock against itself.
+                    probe_cur = self.cursor()
+                    if probe_cur is None:
+                        # connection was closed by another thread in between
+                        # us verifying and using it
+                        last_reason = 'connection closed between connect() and lock() acquisition'
+                        self.logger.debug(f'Database [{self._name}]: {last_reason}, retrying')
+                        self.release()
+                        retry = retry - 1
+                    else:
+                        with self._socket_timeouts(socket_timeout):
                             self.fetchone('SELECT 1', cur=probe_cur)
                             probe_cur.close()
                             try:
@@ -1122,46 +1152,35 @@ class Database:
                                 self.logger.warning(
                                     f'Database [{self._name}]: could not close verify() probe transaction: {e}'
                                 )
-                            retry = -1
-                            self.release()
-                    else:
-                        last_reason = 'could not acquire lock'
-                        self.logger.debug(
-                            'Database [{}]: Could not acquire lock to verify connection{}'.format(
-                                self._name, self.lock_holder_description()
-                            )
-                        )
-                        retry = retry - 1
-
-                except Exception as e:
-                    last_reason = f'connection error: {e}'
-                    self.logger.debug('Database [{}]: Connection error {}'.format(self._name, e))
-                    if locked:
+                        retry = -1
                         self.release()
-                    self.close()
+                else:
+                    last_reason = 'could not acquire lock'
+                    self.logger.debug(
+                        'Database [{}]: Could not acquire lock to verify connection{}'.format(
+                            self._name, self.lock_holder_description()
+                        )
+                    )
                     retry = retry - 1
 
-                if retry > 0:
-                    time.sleep(delay)
+            except Exception as e:
+                last_reason = f'connection error: {e}'
+                self.logger.debug('Database [{}]: Connection error {}'.format(self._name, e))
+                if locked:
+                    self.release()
+                self.close()
+                retry = retry - 1
 
-            self._last_verify_reason = last_reason
-            if retry == 0:
-                self.logger.info(
-                    'Database [{}]: verify() gave up after {} attempt(s) ({}){}'.format(
-                        self._name, attempts, last_reason, self.lock_holder_description()
-                    )
+            if retry > 0:
+                time.sleep(delay)
+
+        self._last_verify_reason = last_reason
+        if retry == 0:
+            self.logger.info(
+                'Database [{}]: verify() gave up after {} attempt(s) ({}){}'.format(
+                    self._name, attempts, last_reason, self.lock_holder_description()
                 )
-        finally:
-            if is_pymysql:
-                self._params['read_timeout'] = saved_read_timeout
-                self._params['write_timeout'] = saved_write_timeout
-                # Whatever connection exists now must have the real timeout restored too -
-                # future real queries on it must not inherit the short probe value.
-                if self._conn is not None:
-                    if hasattr(self._conn, '_read_timeout'):
-                        self._conn._read_timeout = saved_read_timeout
-                    if hasattr(self._conn, '_write_timeout'):
-                        self._conn._write_timeout = saved_write_timeout
+            )
 
         return retry
 
@@ -1266,20 +1285,20 @@ class Database:
         if input_token is None or output_token is None:
             return (stmt, params)
 
-        cnt = 1
+        numbers = itertools.count(1)
         param_result = collections.OrderedDict()
+
+        def convert(*groups):
+            """Output placeholder for the next parameter, matched with *groups*"""
+            args = [next(numbers), *groups]
+            param_result[output_name.format(*args)] = params[input_name.format(*args)]
+            return output_token.format(*args)
+
+        # one pass over the statement, rebuilding it per parameter takes quadratic time
         if isinstance(input_token, str):
-            while input_token in stmt:
-                stmt = stmt.replace(input_token, output_token.format(cnt), 1)
-                args = [cnt]
-                param_result[output_name.format(*args)] = params[input_name.format(*args)]
-                cnt = cnt + 1
+            first, *others = stmt.split(input_token)
+            stmt = first + ''.join(convert() + part for part in others)
         else:
-            for match in input_token.finditer(stmt):
-                args = [cnt]
-                args.extend(match.groups())
-                stmt = stmt.replace(match.group(0), output_token.format(*args), 1)
-                param_result[output_name.format(*args)] = params[input_name.format(*args)]
-                cnt = cnt + 1
+            stmt = input_token.sub(lambda match: convert(*match.groups()), stmt)
 
         return (stmt, param_result)
