@@ -75,7 +75,12 @@ from lib.constants import (
     PLUGIN_RENAME_ITEM,
 )
 from lib.item._internal._autotimer import check_crontab
-from lib.item._internal._instance import inheriting_descendants, refresh_inherited_instance
+from lib.item._internal._instance import (
+    inheriting_descendants,
+    refresh_inherited_instance,
+    report_unknown_sections,
+    report_unread_attributes,
+)
 from lib.item._internal._lifecycle import (
     _detach_from_other_items_triggers,
     _remove_scheduler_jobs,
@@ -463,6 +468,8 @@ class Items:
         """
 
         items = list(items)
+        report_unknown_sections(items)
+        report_unread_attributes(items)
         errors: list[ItemCreateError] = []
 
         def run(item: Item, name: str, method_name: str, **kwargs: bool) -> None:
@@ -1681,6 +1688,9 @@ class Items:
         finally:
             self._resume_plugins(paused_plugins, f"edit of item '{item.property.path}'")
 
+        affected = [item, *inheriting_descendants(item)]
+        report_unknown_sections(affected)
+        report_unread_attributes(affected)
         return item
 
     @_exclusive_item_operation

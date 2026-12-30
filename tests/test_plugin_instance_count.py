@@ -34,9 +34,10 @@ class TestInstanceCountIgnoresDisabledSections(unittest.TestCase):
         self.assertTrue(plugin.has_iattr({'wol_mac': 1, 'instance': ['lone_enabled']}, 'wol_mac'))
         self.assertFalse(plugin.has_iattr({'wol_mac': 1, 'instance': ['lone_disabled']}, 'wol_mac'))
 
-    def test_disabled_section_is_a_sibling(self):
-        self.assertEqual(self.plugins.get_sibling_section_names('lone_enabled'), {'lone_disabled'})
-        self.assertEqual(self.plugins.get_sibling_section_names('unknown'), set())
+    def test_disabled_section_is_found(self):
+        self.assertEqual(self.plugins.find_section('lone_enabled'), ('lone_enabled', 'wol', True))
+        self.assertEqual(self.plugins.find_section('lone_disabled'), ('lone_disabled', 'wol', True))
+        self.assertIsNone(self.plugins.find_section('unknown'))
 
 
 class TestInvalidSection(unittest.TestCase):
@@ -56,7 +57,7 @@ class TestInvalidSection(unittest.TestCase):
                 self.assertIsNotNone(plugins.return_plugin('second'))
                 self.assertIn("'broken'", logs.output[0])
                 self.assertIn('broken', plugins.get_section_names())
-                self.assertEqual(plugins.get_sibling_section_names('second'), set())
+                self.assertIsNone(plugins.find_section('broken'))
 
 
 SECOND_SECTION = """
@@ -86,13 +87,13 @@ class TestRefreshPluginConfig(unittest.TestCase):
         with open(self.tmpdir + '/plugin.yaml', 'a', encoding='utf8') as f:
             f.write(SECOND_SECTION)
 
-    def test_refresh_updates_siblings_and_ignores_sections_of_other_plugins(self):
+    def test_refresh_updates_the_known_sections(self):
         self._add_second_section()
         with open(self.tmpdir + '/plugin.yaml', 'a', encoding='utf8') as f:
             f.write('other:\n    plugin_name: knx\n    plugin_enabled: false\n')
         self.plugins.refresh_plugin_config()
-        self.assertEqual(self.plugins.get_sibling_section_names('lone_enabled'), {'lone_disabled', 'second'})
-        self.assertEqual(self.plugins.get_sibling_section_names('other'), set())
+        self.assertEqual(self.plugins.find_section('second'), ('second', 'wol', True))
+        self.assertEqual(self.plugins.find_section('other'), ('other', 'knx', True))
 
     def test_refresh_counts_section_added_after_startup(self):
         self._add_second_section()

@@ -24,12 +24,14 @@ Liste solcher Namen. Das Attribut gilt für das Item und für alle Items darunte
 Regeln:
 
 - Ein Attribut ohne ``@<instance>`` gehört zu dem Plugin, dessen Abschnitt in **instance** genannt wird, und nicht zur
-  Standard-Instanz. Attribute von Plugins, zu denen **instance** keinen Abschnitt nennt, bleiben unverändert.
+  Standard-Instanz. Nennt **instance** nur Abschnitte anderer Plugins, bleiben die Attribute eines Plugins unverändert.
 - ``instance: default`` wählt wieder die Standard-Instanz.
 - ``instance: [fb7490, broker1]`` wählt für jedes Plugin den Abschnitt, der in der Liste vorkommt.
-- Attribute mit ``@<instance>`` oder ``@*`` haben Vorrang. Ein Attribut mit ``@<abschnittsname>`` gilt immer für den
-  Abschnitt dieses Namens, auch wenn er die Standard-Instanz ist.
-- Nennt **instance** keinen Abschnitt der ``plugin.yaml``, wird beim Laden des Items eine Warnung ausgegeben.
+- Attribute mit ``@<abschnittsname>`` haben Vorrang vor Attributen ohne ``@``, diese vor ``@*``.
+- Groß- und Kleinschreibung des Abschnittsnamens spielt keine Rolle.
+- Ein Name, der nie ein Abschnitt der ``plugin.yaml`` war, wird im Log als Fehler gemeldet. Die Standard-Instanzen aller
+  Plugins lassen die Attribute ohne ``@`` dann aus. Bei einem auskommentierten oder gelöschten Abschnitt betrifft das
+  nur die Attribute seines Plugins, das Log enthält eine Warnung.
 - In **structs** wird der Platzhalter ``@instance`` durch den Namen ersetzt (siehe :doc:`struct <./struct>`).
 - Mit ``legacy_instances: true`` in der ``etc/smarthome.yaml`` wird **instance** nur beim Einsetzen von structs
   ausgewertet.

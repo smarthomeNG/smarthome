@@ -65,11 +65,21 @@ from importlib import import_module, reload
 from importlib.util import find_spec
 
 import lib.config
+import lib.shyaml as shyaml
 import lib.translation as translation
 from lib.direct_reference import unmet_url_requirements
 from lib.model.smartplugin import SmartPlugin
-from lib.constants import KEY_CLASS_NAME, KEY_CLASS_PATH, KEY_DEFAULT_INSTANCE, KEY_INSTANCE, YAML_FILE, DIR_PLUGINS
+from lib.constants import (
+    DIR_PLUGINS,
+    INSTANCE_DEFAULT,
+    KEY_CLASS_NAME,
+    KEY_CLASS_PATH,
+    KEY_DEFAULT_INSTANCE,
+    KEY_INSTANCE,
+    YAML_FILE,
+)
 from lib.metadata import Metadata
+from lib.utils import Utils
 from lib.pluginalias import add_plugin_alias, remove_plugin_alias
 
 logger = logging.getLogger(__name__)
@@ -87,6 +97,10 @@ class PyObject(ctypes.Structure):
     _fields_ = [('refcnt', ctypes.c_long)]
 
 
+UNKNOWN_PLUGIN = 'unknown'
+"""Plugin name of a section without ``plugin_name``"""
+
+
 class PluginConfigRefresh(NamedTuple):
     """Result of :meth:`Plugins.refresh_plugin_config`"""
 
@@ -96,12 +110,25 @@ class PluginConfigRefresh(NamedTuple):
     """Warnings for the user that result from the refreshed configuration"""
 
 
+class PluginSection(NamedTuple):
+    """A section of the plugin configuration, see :meth:`Plugins.find_section`"""
+
+    name: str
+    """Section name as spelled in the plugin configuration"""
+    plugin: str
+    """Lower case name of the plugin the section configures"""
+    configured: bool = True
+    """False if the section is only remembered from an earlier plugin configuration"""
+
+
 class Plugins:
     """
     Plugin loader Class. Parses config file and creates a worker thread for each plugin
 
     :param smarthome: Instance of the smarthome master-object
     :param configfile: Basename of the plugin configuration file
+    :param sections_file: yaml file that keeps the plugin name of every section seen so far; None keeps them in
+                          memory only
     :type samrthome: object
     :type configfile: str
 
@@ -115,7 +142,7 @@ class Plugins:
     #: honour ``class_name``/``class_path`` of a plugin.yaml section (set by tests to load fixture plugins)
     _allow_class_override = False
 
-    def __init__(self, smarthome, configfile: str):
+    def __init__(self, smarthome, configfile: str, sections_file: str | None = None):
         self._sh = smarthome
         self._configfile = configfile
 
@@ -137,7 +164,12 @@ class Plugins:
 
         self._plugins_count = {}
         self._section_names: set[str] = set()
+        self._sections_file = sections_file
+        self._remembered_sections = self._load_remembered_sections()
+        self._configured_sections: set[str] = set()
+        self._plugins_with_default: set[str] = set()
         self._plugin_of_section: dict[str, str] = {}
+        self._sections_by_folded_name: dict[str, list[str]] = {}
         self.threads_early = []
         self.threads_late = []
 
@@ -274,14 +306,15 @@ class Plugins:
         for thread in self._all_threads():
             plugin = thread.plugin
             section = conf.get(thread.name)
-            if section is None or plugin.get_instance_name():
+            if section is None or plugin.get_instance_name() or self._is_default_section(section):
                 continue
             name = self._section_plugin_name(section)
             new = self._plugins_count.get(name, 0)
             if new > 1 and old_count.get(name, 0) <= 1:
                 notices.append(
                     f"Plugin '{name}' is now used by {new} sections. The loaded instance from section "
-                    f"'{thread.name}' keeps the default instance name until SmartHomeNG is restarted."
+                    f"'{thread.name}' keeps the default instance name until SmartHomeNG is restarted. After that it does "
+                    f'not read item attributes without @ any more, unless the section sets {KEY_DEFAULT_INSTANCE}: true.'
                 )
         return notices
 
@@ -301,9 +334,20 @@ class Plugins:
         for name in [name for name, section in conf.items() if not isinstance(section, dict)]:
             logger.error(f"Plugin configuration section '{name}' has no parameters, the section is ignored")
             del conf[name]
-        self._plugin_of_section = {name: self._section_plugin_name(section).lower() for name, section in conf.items()}
+        self._index_sections(conf)
+        self._plugins_with_default = {
+            self._section_plugin_name(section) for section in conf.values() if self._is_default_section(section)
+        }
         old_count = self._plugins_count
         self._plugins_count = self._count_plugin_usage(conf)
+        for name, section in conf.items():
+            if name.lower() != INSTANCE_DEFAULT or self._sh._legacy_instances or not self._is_section_enabled(section):
+                continue
+            if self._get_instancename(name, section):
+                logger.warning(
+                    f"Plugin configuration section '{name}' is not the default instance of its plugin, but "
+                    f"'instance: {INSTANCE_DEFAULT}' in items selects the default instance. Rename the section"
+                )
         notices = self._unnamed_instance_notices(old_count, conf)
         for notice in notices:
             logger.warning(notice)
@@ -315,18 +359,101 @@ class Plugins:
         """
         return set(self._section_names)
 
-    def get_sibling_section_names(self, section: str) -> set[str]:
+    def find_section(self, name: str) -> PluginSection | None:
         """
-        Return the names of the other sections of the plugin configuration that use the same plugin, including
-        disabled ones
+        Return the section of the plugin configuration that *name* refers to
 
-        :param section: name of a section
-        :return: section names, empty if the section is not part of the plugin configuration
+        Disabled sections are found, and also sections that were removed from the configuration or commented out: they
+        are remembered with their plugin.
+
+        Upper and lower case are not distinguished, unless several section names differ in case only: then only the
+        exact spelling is found.
+
+        :param name: section name as written in an item, e.g. ``b`` of ``attr@b`` or ``instance: b``
+        :return: name and plugin of the section, or None if there never was such a section
         """
-        plugin = self._plugin_of_section.get(section)
-        if plugin is None:
-            return set()
-        return {name for name, other in self._plugin_of_section.items() if other == plugin and name != section}
+        if name not in self._plugin_of_section:
+            matches = self._sections_by_folded_name.get(name.casefold(), ())
+            if len(matches) != 1:
+                return None
+            name = matches[0]
+        return PluginSection(name, self._plugin_of_section[name], name in self._configured_sections)
+
+    def _index_sections(self, conf: dict) -> None:
+        """
+        Build the index behind :meth:`find_section` and remember the sections of *conf*
+
+        A section that is still loaded, but no longer part of the configuration, counts as configured. A section
+        without ``plugin_name`` keeps the plugin it had before.
+
+        :param conf: parsed plugin configuration
+        """
+        loaded = {thread.name for thread in self._all_threads()}
+        configured = {name: plugin for name, plugin in self._plugin_of_section.items() if name in loaded}
+        for name, section in conf.items():
+            plugin = self._section_plugin_name(section)
+            configured[name] = self._remembered_sections.get(name, plugin) if plugin == UNKNOWN_PLUGIN else plugin
+        folded = {name.casefold() for name in configured}
+        remembered = {name: p for name, p in self._remembered_sections.items() if name.casefold() not in folded}
+        self._remember_sections(remembered | {n: p for n, p in configured.items() if p != UNKNOWN_PLUGIN})
+
+        self._configured_sections = set(configured)
+        self._plugin_of_section = remembered | configured
+        self._sections_by_folded_name = {}
+        for name in self._plugin_of_section:
+            self._sections_by_folded_name.setdefault(name.casefold(), []).append(name)
+        for names in self._sections_by_folded_name.values():
+            if len(names) > 1 and self._configured_sections.issuperset(names):
+                logger.error(
+                    f'Plugin configuration sections {", ".join(names)} differ in upper/lower case only. Items reach '
+                    f'them by the exact spelling only. Rename them, SmartHomeNG 3.0 will not accept such names'
+                )
+
+    def plugins_without_default_instance(self) -> dict[str, list[str]]:
+        """
+        Return the loaded plugins that have named instances only although no section is marked as default instance
+
+        No instance of these plugins reads item attributes without ``@``, unless the item's ``instance`` names it.
+
+        :return: names of the loaded sections by plugin name
+        """
+        sections: dict[str, list[str]] = {}
+        with_default = set(self._plugins_with_default)
+        for plugin in self.return_plugins():
+            section = self.find_section(plugin.get_configname()) if isinstance(plugin, SmartPlugin) else None
+            if section is None:
+                continue
+            sections.setdefault(section.plugin, []).append(section.name)
+            if plugin.get_instance_name() == '':
+                with_default.add(section.plugin)
+        return {plugin: names for plugin, names in sections.items() if plugin not in with_default}
+
+    def _load_remembered_sections(self) -> dict[str, str]:
+        """
+        Return the plugin names of the sections seen so far by section name, empty if they cannot be read
+        """
+        if self._sections_file is None:
+            return {}
+        data = shyaml.yaml_load(self._sections_file, ignore_notfound=True)
+        if not isinstance(data, dict):
+            return {}
+        return {name: plugin for name, plugin in data.items() if isinstance(name, str) and isinstance(plugin, str)}
+
+    def _remember_sections(self, sections: dict[str, str]) -> None:
+        """
+        Replace the remembered sections and save them if they changed
+
+        :param sections: plugin names by section name
+        """
+        if sections == self._remembered_sections:
+            return
+        self._remembered_sections = sections
+        if self._sections_file is None:
+            return
+        try:
+            shyaml.yaml_save(self._sections_file, sections)
+        except OSError as e:
+            logger.warning(f'The names of the plugin sections cannot be saved to {self._sections_file}: {e}')
 
     @classmethod
     def _class_override(cls, plg_conf: dict) -> tuple[str, str]:
@@ -345,9 +472,25 @@ class Plugins:
         Return the plugin name of a plugin.yaml section
 
         :param plg_conf: loaded section of the plugin.yaml
-        :return: plugin name, or 'unknown' if the section does not define ``plugin_name``
+        :return: lower case plugin name, or 'unknown' if the section does not define ``plugin_name``
         """
-        return plg_conf.get('plugin_name') or cls._class_override(plg_conf)[0] or 'unknown'
+        return str(plg_conf.get('plugin_name') or cls._class_override(plg_conf)[0] or UNKNOWN_PLUGIN).lower()
+
+    @staticmethod
+    def _is_default_section(plg_conf: dict) -> bool:
+        """
+        Return True if a plugin.yaml section is marked as default instance
+
+        The marks are ``instance: default`` and ``default_instance``, unless the latter has a false value.
+
+        :param plg_conf: loaded section of the plugin.yaml
+        """
+        if plg_conf.get(KEY_INSTANCE) == INSTANCE_DEFAULT:
+            return True
+        if KEY_DEFAULT_INSTANCE not in plg_conf:
+            return False
+        value = plg_conf[KEY_DEFAULT_INSTANCE]
+        return value is None or Utils.to_bool(value, True)
 
     @staticmethod
     def _is_section_enabled(plg_conf: dict) -> bool:
@@ -386,12 +529,14 @@ class Plugins:
 
         # first priority: manual default setting -- or no setting and single plugin use (use no instance name)
         # we retain "instance: default" as the only recognized use of "instance:" now
-        if KEY_DEFAULT_INSTANCE in plg_conf or plg_conf.get(KEY_INSTANCE, 'foo') == 'default' or count == 1:
+        if self._is_default_section(plg_conf):
+            return ''
+        has_default = self._section_plugin_name(plg_conf) in self._plugins_with_default
+        if count == 1 and not has_default:
             return ''
 
-        # second priority: no manual settings, multiple plugins (use section name)
-        if count > 1:
-            # plugin is used multiple times and not default, return identifier
+        # second priority: no manual settings, multiple plugins or a disabled default section (use section name)
+        if count >= 1:
             return plg_name
 
         # we should not get here - we counted wrong or this is called after new plugins are loaded on the fly
@@ -854,7 +999,13 @@ class Plugins:
             return False
 
         logger.info(f'Reloading plugin {configname}, step 4: load plugin')
-        return self._restore_plugins(group, _conf, was_alive)
+        success = self._restore_plugins(group, _conf, was_alive)
+
+        # lib.item imports this module
+        from lib.item._internal._instance import report_unread_attributes
+
+        report_unread_attributes(self._sh.items.return_items())
+        return success
 
     def _restore_plugins(self, confignames, conf: dict, was_alive: dict) -> bool:
         """

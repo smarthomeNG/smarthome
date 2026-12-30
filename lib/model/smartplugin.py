@@ -23,7 +23,7 @@
 from lib.model.smartobject import SmartObject
 from lib.shtime import Shtime
 from lib.module import Modules
-from lib.constants import KEY_INSTANCE
+from lib.constants import INSTANCE_DEFAULT, KEY_INSTANCE
 import lib.shyaml as shyaml
 from lib.utils import Utils
 from lib.translation import translate as lib_translate
@@ -39,6 +39,20 @@ from typing import TYPE_CHECKING, Callable, Collection, Coroutine, Any, Iterable
 
 if TYPE_CHECKING:
     from lib.item.item import Item
+    from lib.plugin import PluginSection
+
+
+def _find_section(name: str) -> 'PluginSection | None':
+    """
+    Return the section of the plugin configuration that *name* refers to, or None if there is no such section
+
+    :param name: section name as written in an item
+    """
+    # lib.plugin imports this module
+    from lib.plugin import Plugins
+
+    plugins = Plugins.get_instance()
+    return None if plugins is None else plugins.find_section(name)
 
 
 class SmartPlugin(SmartObject, Utils):
@@ -1063,57 +1077,52 @@ class SmartPlugin(SmartObject, Utils):
         else:
             return f'{attr}@{self.__instance}'
 
-    def _sibling_confignames(self) -> set[str]:
+    def __is_named_by(self, name: str) -> bool:
         """
-        Return the plugin.yaml section names of the other instances of this plugin
+        Return True if *name* refers to this plugin instance
 
-        Sections that are not loaded (e.g. ``plugin_enabled: false``) are included, so that the items of a disabled
-        instance are not taken over by the default instance.
-
-        :return: section names, empty if the plugin registry is not available
+        :param name: the part after the ``@`` of an attribute, or an entry of the item's ``instance``
         """
-        from lib.plugin import Plugins
+        if name == '':
+            return self.__instance == ''
+        if name == self._configname:
+            return True
+        section = _find_section(name)
+        if section is not None:
+            return section.name == self._configname
+        if name == INSTANCE_DEFAULT:
+            return self.__instance == ''
+        if _find_section(self._configname) is not None:
+            return False
+        return name.casefold() in (self.__instance.casefold(), self._configname.casefold())
 
-        plugins = Plugins.get_instance()
-        if plugins is None:
-            return set()
-        loaded = {
-            plugin.get_configname()
-            for plugin in plugins.return_plugins()
-            if isinstance(plugin, SmartPlugin) and plugin is not self and plugin.get_shortname() == self.get_shortname()
-        }
-        return loaded | plugins.get_sibling_section_names(self._configname)
-
-    @staticmethod
-    def __item_instances(conf: Mapping[str, Any]) -> Collection[str]:
+    def __reads_bare_attributes(self, conf: Mapping[str, Any]) -> bool:
         """
-        Return the section names the item's ``instance`` refers to (empty if the item sets none)
+        Return True if attributes without ``@`` belong to this plugin instance
+
+        They belong to the sections the item's ``instance`` names. The default instance also gets them if all entries
+        name sections of other plugins, or if there is no ``instance``. An entry that names no section may be meant for
+        any plugin, so the default instance does not get them then.
 
         :param conf: item configuration
         """
-        return conf[KEY_INSTANCE] if KEY_INSTANCE in conf else ()
-
-    def __item_names_sibling(self, conf: Mapping[str, Any]) -> bool:
-        """
-        Return True if the item's ``instance`` names the section of another instance of this plugin
-
-        :param conf: item configuration
-        """
-        entries = self.__item_instances(conf)
-        return bool(entries) and not self._sibling_confignames().isdisjoint(entries)
+        entries = conf[KEY_INSTANCE] if KEY_INSTANCE in conf else ()
+        if not entries:
+            return self.__instance == ''
+        if any(self.__is_named_by(entry) for entry in entries):
+            return True
+        if self.__instance != '':
+            return False
+        own = _find_section(self._configname)
+        sections = [_find_section(entry) for entry in entries]
+        return own is not None and all(section is not None and section.plugin != own.plugin for section in sections)
 
     def __get_iattr_conf(self, conf: Mapping[str, Any], attr: str) -> str | None:
         """
         returns item attribute name including instance if required and found
         in item configuration
 
-        Candidates in order of precedence:
-
-        1. ``attr@<instance name>``, or the bare ``attr`` for the default (unnamed) instance, unless the
-           item's ``instance`` names the section of another instance of this plugin
-        2. ``attr@<section name>``
-        3. ``attr@*``
-        4. the bare ``attr`` if the item's ``instance`` names this plugin's section
+        The order of precedence is described for :meth:`has_iattr`.
 
         :param conf: item configuration
         :param attr: attribute name
@@ -1123,16 +1132,30 @@ class SmartPlugin(SmartObject, Utils):
         :return: name of item attribute (including instance) or None (if not found)
         :rtype: str | None
         """
-        __attr = self.__get_iattr(attr)
-        if __attr in conf and not (self.__instance == '' and self.__item_names_sibling(conf)):
-            return __attr
-        if self._configname and f'{attr}@{self._configname}' in conf:
-            return f'{attr}@{self._configname}'
-        if f'{attr}@*' in conf:
-            return f'{attr}@*'
-        if attr in conf and self._configname in self.__item_instances(conf):
+        if getattr(self._sh, '_legacy_instances', False) is True:
+            return self.__get_legacy_iattr_conf(conf, attr)
+        prefix = f'{attr}@'
+        if self._configname and prefix + self._configname in conf:
+            return prefix + self._configname
+        for key in conf:
+            if key.startswith(prefix) and self.__is_named_by(key[len(prefix) :]):
+                return key
+        if attr in conf and self.__reads_bare_attributes(conf):
             return attr
-        return None
+        return f'{attr}@*' if f'{attr}@*' in conf else None
+
+    def __get_legacy_iattr_conf(self, conf: Mapping[str, Any], attr: str) -> str | None:
+        """
+        Like :meth:`__get_iattr_conf` for ``legacy_instances: true``, where the item's ``instance`` has no effect
+
+        :param conf: item configuration
+        :param attr: attribute name
+        :return: name of item attribute (including instance) or None (if not found)
+        """
+        candidates = [self.__get_iattr(attr), f'{attr}@*']
+        if self._configname:
+            candidates.insert(1, f'{attr}@{self._configname}')
+        return next((key for key in candidates if key in conf), None)
 
     def has_iattr(self, conf: Mapping[str, Any], attr: str) -> bool:
         """
@@ -1140,13 +1163,15 @@ class SmartPlugin(SmartObject, Utils):
 
         The attribute is found under one of the following keys, the first one that exists in *conf* wins:
 
-        1. ``attr@<instance>`` (``attr`` for the default instance), unless the item's ``instance`` names the
-           ``plugin.yaml`` section of another instance of this plugin, loaded or not
-        2. ``attr@<section>``, with the name of the ``plugin.yaml`` section of this plugin instance (see
-           :meth:`get_configname`); this also matches if the plugin is the default instance
+        1. ``attr@<section>``, with the name of the ``plugin.yaml`` section of this plugin instance (see
+           :meth:`get_configname`) in upper or lower case; the default instance also matches ``attr@default``
+        2. ``attr``, if the item's ``instance`` (own or inherited, see below) names the section of this plugin
+           instance. The default instance also matches if the item has no ``instance``, or if ``instance`` names
+           sections of other plugins only
         3. ``attr@*``
-        4. ``attr``, if the item's ``instance`` (own or inherited, see below) names the section of this plugin
-           instance
+
+        With ``legacy_instances: true`` the order is ``attr@<instance>`` (``attr`` for the default instance),
+        ``attr@<section>``, ``attr@*``, and the item's ``instance`` has no effect.
 
         The key ``instance`` of the item configuration holds the effective ``instance`` of the item as a list of
         section names; ``''`` stands for the default instance. SmartHomeNG sets it from the item attribute
@@ -1184,7 +1209,7 @@ class SmartPlugin(SmartObject, Utils):
         Does nothing if the attribute is not in the configuration. The value is stored under the key the
         attribute was found under (see :meth:`has_iattr`). If the attribute was found as ``attr@*``, it is
         stored under this instance's own attribute name instead (``attr@<instance>``, or ``attr`` without an
-        instance, or ``attr@<section>`` if the item's ``instance`` names another section of this plugin); the
+        instance, or ``attr@<section>`` if the item's ``instance`` keeps ``attr`` from this plugin instance); the
         ``attr@*`` entry is left unchanged, so other instances still read the original value.
 
         :param conf: item configuration
@@ -1199,7 +1224,7 @@ class SmartPlugin(SmartObject, Utils):
             return
         if __attr == f'{attr}@*':
             __attr = self.__get_iattr(attr)
-            if self.__instance == '' and self._configname and self.__item_names_sibling(conf):
+            if self.__instance == '' and self._configname and not self.__reads_bare_attributes(conf):
                 __attr = f'{attr}@{self._configname}'
         conf[__attr] = value
 

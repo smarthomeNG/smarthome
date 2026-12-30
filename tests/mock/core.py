@@ -350,13 +350,13 @@ class MockSmartHome(PluginAliasMixin):
     def trigger(self, name, obj=None, by='Logic', source=None, value=None, dest=None, prio=3, dt=None):
         logger.warning('MockSmartHome (trigger): {}'.format(str(obj)))
 
-    def with_plugins_from(self, conf):
+    def with_plugins_from(self, conf, sections_file=None):
         reset_attribute_definitions()
         lib.plugin._plugins_instance = None
         lib.plugin.Plugins._plugins = []
         lib.plugin.Plugins._threads = []
         lib.plugin.Plugins._plugindict = {}
-        self.plugins = lib.plugin.Plugins(self, conf)
+        self.plugins = lib.plugin.Plugins(self, conf, sections_file=sections_file)
         return self.plugins
 
     def with_modules_from(self, conf):

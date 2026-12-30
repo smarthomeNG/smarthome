@@ -876,7 +876,11 @@ class SmartHome(lib.pluginalias.PluginAliasMixin):
         if self._mode != 'default':
             print('---> Start initialization of plugins')
         self._logger.info('Start initialization of plugins')
-        self.plugins = lib.plugin.Plugins(self, configfile=self._plugin_conf_basename)
+        self.plugins = lib.plugin.Plugins(
+            self,
+            configfile=self._plugin_conf_basename,
+            sections_file=os.path.join(self._var_dir, 'plugin_sections' + YAML_FILE),
+        )
         self.plugin_load_complete = True
 
         #############################################################

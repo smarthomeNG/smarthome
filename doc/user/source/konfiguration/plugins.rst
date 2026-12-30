@@ -53,8 +53,8 @@ Es gibt folgende allgemeine Parameter im Abschnitt eines Plugins:
 |                  | Instanzangabe).                                                                     |
 +------------------+-------------------------------------------------------------------------------------+
 | default_instance | Optional: Legt fest, welche Instanz von mehreren den leeren Instanzbezeichner       |
-|                  | erhält (für Item-Attribute ohne Instanzangabe). Die Angabe des Parameters genügt,   |
-|                  | z.B. **default_instance: true**.                                                    |
+|                  | erhält (für Item-Attribute ohne Instanzangabe): **default_instance: true**.         |
+|                  | **default_instance: false** wirkt wie ein fehlender Parameter.                      |
 +------------------+-------------------------------------------------------------------------------------+
 | webif_pagelength | Optional: Anzahl an Tabellenreihen, die im Plugin Webinterface standardmäßig        |
 |                  | pro Seite angezeigt werden sollen. Bei **-1** werden alle Einträge auf einer Seite  |
@@ -120,6 +120,13 @@ Außerdem muss jedem Item die Information mitgegeben werden, auf welche Instanz 
 Items ohne Instanzangabe gehören zu der Instanz, die den leeren Instanzbezeichner hat. Welche das ist,
 wird mit dem Parameter **default_instance** (oder **instance: default**) festgelegt.
 
+- Ist nur ein Abschnitt für das Plugin konfiguriert und aktiv, ist er auch ohne Parameter die Standard-Instanz. Das gilt
+  nicht, wenn ein mit ``plugin_enabled: false`` abgeschalteter Abschnitt desselben Plugins als Standard-Instanz
+  festgelegt ist: Seine Items gehen nicht auf den verbliebenen Abschnitt über.
+- Gibt es mehrere Abschnitte und ist keiner als Standard-Instanz festgelegt, nutzt keine Instanz die Attribute ohne
+  Instanzangabe. Wird zu einem einzelnen Abschnitt ein zweiter hinzugefügt, sollte der erste deshalb
+  ``default_instance: true`` erhalten. Eine Warnung im Log nennt die betroffenen Items.
+
 
 Wenn ein Item mehrere Attribute nutzt, die das Plugin zur Verfügung stellt, ist als Grundregel
 jedes Attribut mit der **@<instance>** zu ergänzen.
@@ -138,16 +145,25 @@ werden. Es gilt für das Item und alle darunter liegenden Items, solange sie kei
            type: str
            avm_data_type: wan_connection_status    # gilt als avm_data_type@fb7490
 
-- Ein Attribut ohne ``@<instance>`` gehört dann zu der genannten Instanz und nicht mehr zur Standard-Instanz.
+- ``instance: fb7490`` wirkt wie ``@fb7490`` an allen Attributen des Plugins, zu dem der Abschnitt ``fb7490`` gehört.
+  Diese Attribute gehören dann zu der genannten Instanz und nicht mehr zur Standard-Instanz.
   Das gilt auch, wenn die genannte Instanz mit ``plugin_enabled: false`` abgeschaltet ist: Ihre Items bleiben dann ohne
   Plugin, bis sie wieder geladen wird.
-- Mit ``instance: default`` wird wieder die Standard-Instanz verwendet.
+- Mit ``instance: default`` wird wieder die Standard-Instanz verwendet, ebenso mit ``@default`` an einem Attribut.
 - Items, die Attribute mehrerer Plugins mit benannten Instanzen nutzen, geben eine Liste an:
   ``instance: [fb7490, broker1]``. Jedes Plugin nutzt den Eintrag, der zu einem seiner Abschnitte passt.
-  Plugins, zu denen kein Eintrag passt, ändern ihr Verhalten nicht.
-- Ein Attribut mit ``@<instance>`` oder ``@*`` hat immer Vorrang. Ein Attribut mit ``@<abschnittsname>`` passt auf die
-  Instanz dieses Abschnitts, auch wenn diese die Standard-Instanz ist.
-- Nennt ``instance`` keinen Abschnitt der ``plugin.yaml``, wird beim Laden des Items eine Warnung ausgegeben.
+  Plugins, zu denen kein Eintrag passt, ändern ihr Verhalten nicht, wenn alle Einträge Abschnitte anderer Plugins sind.
+  Mit ``instance: [default, fb7490]`` nutzen die Standard-Instanz und ``fb7490`` dasselbe Attribut.
+- Ein Attribut mit ``@<abschnittsname>`` hat immer Vorrang, auch wenn der Abschnitt die Standard-Instanz ist. Danach folgt
+  das Attribut ohne ``@``, zuletzt ``@*``.
+- Groß- und Kleinschreibung der Abschnittsnamen spielt in Items keine Rolle. Abschnitte, deren Namen sich nur darin
+  unterscheiden, werden im Log als Fehler gemeldet und nur in der genauen Schreibweise gefunden.
+- Nennt ``instance`` einen Namen, der kein Abschnitt der ``plugin.yaml`` ist, kann SmartHomeNG ihn keinem Plugin
+  zuordnen. Die Standard-Instanzen **aller** Plugins lassen die Attribute ohne ``@`` dieses Items dann aus. Ein Fehler im
+  Log nennt die betroffenen Items, Attribute und Plugins.
+- SmartHomeNG merkt sich in ``var/plugin_sections.yaml``, zu welchem Plugin ein Abschnitt gehört. Wird ein Abschnitt
+  auskommentiert oder gelöscht, sind deshalb nur die Attribute dieses Plugins betroffen, und das Log enthält eine
+  Warnung. Mit ``plugin_enabled: false`` lässt sich ein Abschnitt ohne diese Warnung abschalten.
 - Mit ``legacy_instances: true`` wird ``instance`` nur beim Einsetzen von structs ausgewertet.
 - Die Referenz steht unter :doc:`instance </referenz/items/standard_attribute/instance>`.
 

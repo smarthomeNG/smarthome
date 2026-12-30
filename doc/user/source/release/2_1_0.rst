@@ -44,6 +44,30 @@ werden sie entfernt:
   zurückspielt, muss zuvor einmal ein Release 2.x starten.
 
 
+Zuordnung von Items zu Plugin-Instanzen
+---------------------------------------
+
+``instance: <abschnitt>`` in einem Item und ``@<abschnitt>`` an einem Attribut wählen jetzt immer dieselbe Instanz. Bei
+mehrfach eingebundenen Plugins kann sich dadurch die Zuordnung ändern (nicht mit ``legacy_instances: true``):
+
+* Nennt ``instance`` keinen Abschnitt der ``etc/plugin.yaml``, übernimmt die Standard-Instanz die Attribute nicht mehr.
+  Ein Fehler im Log nennt die betroffenen Items. Wird ein Abschnitt auskommentiert oder gelöscht, betrifft das nur die
+  Attribute seines Plugins. SmartHomeNG merkt sich die Abschnitte dafür in ``var/plugin_sections.yaml``.
+* ``instance: [default, <abschnitt>]`` schließt die Standard-Instanz ein, ``@default`` wählt sie für ein Attribut.
+* Groß- und Kleinschreibung der Abschnittsnamen spielt in Items keine Rolle. Abschnitte, deren Namen sich nur darin
+  unterscheiden, werden als Fehler gemeldet und sind umzubenennen; ab Release 3.0 werden sie nicht mehr akzeptiert.
+* Abschnitte, deren ``plugin_name`` sich nur in der Groß- und Kleinschreibung unterscheidet, zählen als Instanzen desselben
+  Plugins und erhalten den Namen ihres Abschnitts. Bisher wurden beide zur Standard-Instanz.
+* ``default_instance: false`` legt einen Abschnitt nicht mehr als Standard-Instanz fest.
+* Ist die festgelegte Standard-Instanz mit ``plugin_enabled: false`` abgeschaltet, wird ein einzelner verbliebener
+  Abschnitt nicht mehr zur Standard-Instanz. Soll er es werden, muss er ``default_instance: true`` erhalten.
+* Hat ein Plugin mehrere Abschnitte, aber keine Standard-Instanz, nennt eine Warnung die Items, deren Attribute ohne ``@``
+  keine Instanz nutzt.
+* ``tools/upgrade_check.py`` meldet Items, deren ``instance`` keinen Abschnitt nennt, und berücksichtigt abgeschaltete
+  Abschnitte.
+* Die Reihenfolge ist für alle Instanzen gleich: ``attr@<abschnitt>``, dann ``attr``, dann ``attr@*``.
+
+
 Entfernte Plugins
 -----------------
 

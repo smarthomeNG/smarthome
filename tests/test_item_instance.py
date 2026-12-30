@@ -2,8 +2,10 @@
 # vim: set encoding=utf-8 tabstop=4 softtabstop=4 shiftwidth=4 expandtab
 """The ``instance`` attribute of items: own value, inheritance by child items, and the stored effective value."""
 
+import logging
 import os
 import sys
+import tempfile
 import unittest
 from collections import OrderedDict
 
@@ -17,6 +19,7 @@ import lib.config
 import lib.item.item
 import lib.metadata
 import lib.plugin
+from lib.item._internal._instance import report_unread_attributes
 from tests.mock.core import MockSmartHome
 from tests.test_item_edit import FakePlugin
 from tests.test_item_pathresolution import _make_sh, _reset as _reset_items
@@ -90,23 +93,167 @@ class TestInstanceIsNotReportedAsUndefined(_Base):
             _load(self.sh, {'room': {'instance': 'fb2', 'lamp': {'type': 'bool'}}})
 
 
-class TestUnknownInstanceWarning(unittest.TestCase):
+class TestUnknownSectionReport(unittest.TestCase):
+    """The plugin configuration has the sections ``wol`` (default) and ``bind`` of the plugin wol."""
+
     def setUp(self):
         _reset()
-        self.sh = MockSmartHome()
+        self.sh = _make_sh()
         self.sh.with_plugins_from(common.BASE + '/tests/resources/plugin')
 
     def tearDown(self):
         _reset()
 
-    def test_instance_naming_no_section_is_warned_about(self):
+    def create(self, config):
+        """Create the item ``room`` at runtime and return the log records about its instances."""
         with self.assertLogs(INSTANCE_LOGGER, level='WARNING') as logs:
-            _load(self.sh, {'room': {'instance': 'nosuch', 'lamp': {'type': 'bool'}}})
-        self.assertEqual(1, len([line for line in logs.output if "'nosuch'" in line]))
+            self.sh.items.create_item('room', config, persist=False)
+        return logs.records
 
-    def test_instance_naming_a_section_is_not_warned_about(self):
+    def test_one_error_names_section_items_attributes_and_plugin(self):
+        lamp = {'type': 'bool', 'wol_mac': '00:11:22:33:44:55'}
+        records = self.create({'instance': 'nosuch', 'lamp': lamp, 'fan': dict(lamp), 'plain': {'type': 'num'}})
+        self.assertEqual(['ERROR'], [record.levelname for record in records])
+        message = records[0].getMessage()
+        for part in ("'nosuch'", 'room.lamp (wol_mac)', 'room.fan (wol_mac)', 'of wol', 'all plugins'):
+            self.assertIn(part, message)
+        self.assertNotIn('room.plain', message)
+
+    def test_name_without_affected_attributes_is_reported_with_the_item_that_sets_it(self):
+        records = self.create({'instance': 'nosuch', 'lamp': {'type': 'bool'}})
+        self.assertEqual(1, len(records))
+        self.assertIn('room', records[0].getMessage())
+        self.assertNotIn('room.lamp', records[0].getMessage())
+
+    def test_attribute_that_another_entry_binds_is_not_listed(self):
+        records = self.create({'instance': ['bind', 'nosuch'], 'type': 'bool', 'wol_mac': '00:11:22:33:44:55'})
+        self.assertNotIn('wol_mac', records[0].getMessage())
+
+    def test_attribute_suffix_naming_no_section_is_a_warning(self):
+        records = self.create({'type': 'bool', 'wol_mac@nosuch': '00:11:22:33:44:55'})
+        self.assertEqual(['WARNING'], [record.levelname for record in records])
+        self.assertIn('room (wol_mac@nosuch)', records[0].getMessage())
+
+    def test_new_child_that_inherits_the_name_is_an_error(self):
+        self.create({'instance': 'nosuch'})
+        room = self.sh.items.return_item('room')
+        with self.assertLogs(INSTANCE_LOGGER, level='WARNING') as logs:
+            self.sh.items.create_item('room.lamp', {'wol_mac': '00:11:22:33:44:55'}, parent=room, persist=False)
+        self.assertEqual(['ERROR'], [record.levelname for record in logs.records])
+
+    def test_removed_section_is_a_warning_about_its_own_plugin_only(self):
+        self.sh.plugins._remembered_sections['old'] = 'wol'
+        self.sh.plugins.refresh_plugin_config()
+        config = {'type': 'bool', 'wol_mac': '00:11:22:33:44:55', 'knx_dpt': 1, 'instance': 'old'}
+        records = self.create(config)
+        self.assertEqual(['WARNING'], [record.levelname for record in records])
+        self.assertIn("section of the plugin 'wol'", records[0].getMessage())
+        self.assertIn('room (wol_mac)', records[0].getMessage())
+        self.assertIn('plugin_enabled: false', records[0].getMessage())
+        self.assertNotIn('knx', records[0].getMessage())
+
+    def test_spellings_of_a_removed_section_are_reported_together(self):
+        self.sh.plugins._remembered_sections['Old'] = 'wol'
+        self.sh.plugins.refresh_plugin_config()
+        mac = '00:11:22:33:44:55'
+        records = self.create({'instance': 'old', 'lamp': {'wol_mac@OLD': mac}, 'fan': {'wol_mac@Old': mac}})
+        self.assertEqual(1, len(records))
+        for part in ("'Old'", 'room.lamp (wol_mac@OLD)', 'room.fan (wol_mac@Old)'):
+            self.assertIn(part, records[0].getMessage())
+
+    def test_known_names_are_not_reported(self):
+        mac = '00:11:22:33:44:55'
         with self.assertNoLogs(INSTANCE_LOGGER, level='WARNING'):
-            _load(self.sh, {'room': {'instance': ['bind', 'wol'], 'lamp': {'type': 'bool'}}})
+            self.sh.items.create_item(
+                'room',
+                {
+                    'instance': ['bind', 'WOL', 'default'],
+                    'lamp': {'type': 'bool', 'wol_mac@Bind': mac, 'wol_mac@default': mac, 'wol_mac@*': mac},
+                },
+                persist=False,
+            )
+
+    def test_editing_an_item_reports_it_and_its_inheriting_children(self):
+        room = self.sh.items.create_item(
+            'room', {'lamp': {'type': 'bool', 'wol_mac': '00:11:22:33:44:55'}}, persist=False
+        )
+        with self.assertLogs(INSTANCE_LOGGER, level='ERROR') as logs:
+            self.sh.items.edit_item(room, {'instance': 'nosuch'})
+        self.assertEqual(1, len(logs.records))
+        self.assertIn('room.lamp (wol_mac)', logs.records[0].getMessage())
+
+
+class TestUnreadAttributesReport(unittest.TestCase):
+    """A plugin with several sections, none of which is the default instance."""
+
+    MAC = '00:11:22:33:44:55'
+
+    def setUp(self):
+        _reset()
+        self.sh = _make_sh()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.addCleanup(_reset)
+
+    def load(self, one='', two=''):
+        """Load the sections ``one`` and ``two`` of the plugin wol with additional lines."""
+        text = f'one:\n    plugin_name: wol\n{one}two:\n    plugin_name: wol\n{two}'
+        with open(os.path.join(self.tmpdir.name, 'plugin.yaml'), 'w', encoding='utf8') as f:
+            f.write(text)
+        self.sh.with_plugins_from(os.path.join(self.tmpdir.name, 'plugin'))
+
+    def messages(self, action):
+        """Return what *action* logs about item instances."""
+        with self.assertLogs(INSTANCE_LOGGER, level='WARNING') as logs:
+            action()
+            logging.getLogger(INSTANCE_LOGGER).warning('end')
+        return [record.getMessage() for record in logs.records][:-1]
+
+    def create(self, config):
+        return self.messages(lambda: self.sh.items.create_item('room', config, persist=False))
+
+    def test_attributes_no_instance_reads_are_reported_once_per_plugin(self):
+        self.load()
+        messages = self.create({'lamp': {'wol_mac': self.MAC}, 'fan': {'wol_mac': self.MAC}, 'type': 'bool'})
+        self.assertEqual(1, len(messages))
+        for part in ("'wol'", 'one, two', 'room.lamp (wol_mac)', 'room.fan (wol_mac)', 'default_instance: true'):
+            self.assertIn(part, messages[0])
+
+    def test_items_of_the_core_are_listed_last(self):
+        self.load()
+        for path in ('env', 'room'):
+            self.sh.items.create_item(path, {'type': 'bool'}, persist=False)
+        items = [self.sh.items.return_item(path) for path in ('env', 'room')]
+        core = self.sh.items.create_item('env.core', {'wol_mac': self.MAC}, parent=items[0], persist=False)
+        room = self.sh.items.create_item('room.lamp', {'wol_mac': self.MAC}, parent=items[1], persist=False)
+        message = self.messages(lambda: report_unread_attributes([core, room]))[0]
+        self.assertLess(message.index('room.lamp'), message.index('env.core'))
+
+    def test_nothing_is_reported_if_a_section_is_marked_as_default(self):
+        mark = '    default_instance: true\n'
+        for sections in ({'one': mark}, {'one': mark + '    plugin_enabled: false\n'}):
+            with self.subTest(sections=sections):
+                _reset()
+                self.sh = _make_sh()
+                self.load(**sections)
+                self.assertEqual([], self.create({'wol_mac': self.MAC}))
+
+    def test_items_that_name_a_section_are_not_reported(self):
+        self.load(two='    plugin_enabled: false\n')
+        self.assertEqual([], self.create({'wol_mac': self.MAC, 'instance': 'two'}))
+
+    def test_bare_attribute_next_to_one_that_is_read_is_not_reported(self):
+        self.load()
+        self.assertEqual([], self.create({'wol_mac@one': self.MAC, 'wol_mac': self.MAC}))
+
+    def test_reload_after_a_second_section_was_added_reports_the_items(self):
+        self.load(two='    plugin_enabled: false\n')
+        self.assertEqual([], self.create({'wol_mac': self.MAC}))
+        with open(os.path.join(self.tmpdir.name, 'plugin.yaml'), 'w', encoding='utf8') as f:
+            f.write('one:\n    plugin_name: wol\ntwo:\n    plugin_name: wol\n')
+        messages = self.messages(lambda: self.sh.plugins.reload_plugin('one'))
+        self.assertEqual(1, len(messages))
+        self.assertIn('room (wol_mac)', messages[0])
 
 
 class TestLegacyInstances(unittest.TestCase):
