@@ -24,6 +24,22 @@ Der Syntax um den Wert eines Items in Logiken oder in eval-Ausdrücken zu lesen,
 
     myvar = sh.<Pfad des Items>()
 
+.. important::
+
+    Die Klammern am Ende sind nötig, um den Wert zu erhalten. ``sh.<Pfad des Items>`` ohne Klammern ist das Item selbst:
+
+    - Vergleiche mit einem Wert treffen nie zu: ``sh.<Pfad des Items> == 5`` ist immer falsch.
+    - In einer Bedingung zählt trotzdem der Wert: ``if sh.<Pfad des Items>:`` ist nicht erfüllt, wenn der Wert ``False``,
+      ``0``, leer oder nicht gesetzt ist. Klarer ist ``if sh.<Pfad des Items>():``.
+
+    Ob es ein Item gibt, lässt sich daher nur durch den Vergleich mit ``None`` prüfen:
+
+    .. code-block:: python
+
+        item = sh.items.return_item('<Pfad des Items>')
+        if item is not None:
+            myvar = item()
+
 **Pfad des Items** beschreibt den vollständigen Pfad eines Items. Wenn ein Item vom Typ String folgendermaßen
 konfiguriert ist:
 

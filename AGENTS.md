@@ -150,6 +150,7 @@ Runtime:
   `rename_item()` too.
 - Item change stops and restarts plugin (`STOP_ON_ITEM_CHANGE = True`). Many devices in one instance: set
   `False` if items can change safely while running.
+- `if item:` tests item's value, not whether item exists. Check existence with `is None` / `is not None`.
 - `update_item()` runs in thread of whoever writes item: no long blocking I/O.
 - Every write by others reaches `update_item()`, also resets by `autotimer` or logic. Event items (button,
   key): never send on reset. Unchanged value triggers only with `enforce_updates`.

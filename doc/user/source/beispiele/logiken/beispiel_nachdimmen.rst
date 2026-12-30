@@ -48,11 +48,11 @@ durch die Logik nachgedimmt.
                    has_local = True
 
        if has_local:
-           if item.nachdimmen:
+           if item.nachdimmen():
               logger.info("local active")
               active = True
        else:
-           if sh.zentral.nachdimmen:
+           if sh.zentral.nachdimmen():
                 logger.info("zentral active")
                 active = True
        # Leuchte auf Wert aus 'nachdimm_wert: xx' dimmen
