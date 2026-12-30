@@ -467,6 +467,27 @@ class TestMigrationEndToEnd(unittest.TestCase):
         rows = dest_log_store.find_range(dest_solar_id)
         self.assertEqual(2, len(rows))
 
+    def _compaction_values(self, db):
+        return [row[0] for row in db.fetchall('SELECT compaction FROM log ORDER BY item_id, time;')]
+
+    def test_origin_of_the_log_rows_is_copied(self):
+        self.source.execute('UPDATE log SET compaction = 3600000 WHERE time = 1500;', {})
+        for use_bulk in (False, True):
+            with self.subTest(use_bulk=use_bulk):
+                dest = make_db(f'dest-{use_bulk}')
+                migrator = db_migrate.DbMigrator(self.source, dest, 'sqlite3', use_bulk=use_bulk, stream=self.stream)
+                migrator.ensure_destination_schema()
+                migrator.migrate_logs(*migrator.migrate_items())
+                self.assertEqual([0, 3600000, 0], self._compaction_values(dest))
+
+    def test_source_with_a_schema_older_than_the_compaction_column(self):
+        self.source.execute('ALTER TABLE log DROP COLUMN compaction;', {})
+        migrator = self._migrator()
+        migrator.ensure_destination_schema()
+        total, _summary = migrator.migrate_logs(*migrator.migrate_items())
+        self.assertEqual(3, total)
+        self.assertEqual([None] * 3, self._compaction_values(self.dest))
+
     def test_independent_prefixes(self):
         prefixed_source = make_db('prefixed-source')
         seed_source(prefixed_source, prefix='src')

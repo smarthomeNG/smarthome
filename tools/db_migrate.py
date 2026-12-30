@@ -424,6 +424,9 @@ class DotProgress:
 # Well under PostgreSQL's 65535-bound-param limit (8 params/row -> ~8191 rows max).
 BULK_SUBCHUNK_ROWS = 1000
 
+# {log} columns copied unchanged; item_id is mapped to the id on the destination
+LOG_COPY_COLUMNS = ('time', 'duration', 'val_str', 'val_num', 'val_bool', 'changed', 'val_quality', 'compaction')
+
 
 def build_table_names(prefix: str) -> dict[str, str]:
     """Mirrors plugins/database/__init__.py's own self._replace construction
@@ -673,7 +676,7 @@ class DbMigrator:
         migrated: int = 0
         last_time: int | None = start_after
         select_sql: str = apply_table_names(
-            'SELECT time, duration, val_str, val_num, val_bool, changed, val_quality FROM {log} '
+            f'SELECT {self._source_log_columns()} FROM {{log}} '
             'WHERE item_id=:id AND (:last_time_null = 1 OR time > :last_time) ORDER BY time LIMIT :row_limit;',
             self.source_tn,
         )
@@ -704,28 +707,25 @@ class DbMigrator:
         progress.finish()
         return migrated
 
+    def _source_log_columns(self) -> str:
+        """Return the select list for LOG_COPY_COLUMNS, with NULL for ``compaction`` if the source schema is older
+        than that column (NULL is what the plugin's own schema update gives existing rows)."""
+        with self.source.transaction() as cur:
+            self.source.execute(apply_table_names('SELECT * FROM {log} LIMIT 0;', self.source_tn), cur=cur)
+            existing = {column[0].lower() for column in cur.description}
+        return ', '.join(
+            'NULL' if column == 'compaction' and column not in existing else column for column in LOG_COPY_COLUMNS
+        )
+
     def _insert_batch_row_by_row(self, dest_id: int, rows: list[tuple]) -> None:
         insert_sql: str = apply_table_names(
-            'INSERT INTO {log}(item_id, time, duration, val_str, val_num, val_bool, changed, val_quality) '
-            'VALUES(:item_id, :time, :duration, :val_str, :val_num, :val_bool, :changed, :val_quality);',
+            f'INSERT INTO {{log}}(item_id, {", ".join(LOG_COPY_COLUMNS)}) '
+            f'VALUES(:item_id, {", ".join(f":{column}" for column in LOG_COPY_COLUMNS)});',
             self.dest_tn,
         )
         with self.dest.transaction() as cur:
-            for row_time, duration, val_str, val_num, val_bool, changed, val_quality in rows:
-                self.dest.execute(
-                    insert_sql,
-                    {
-                        'item_id': dest_id,
-                        'time': row_time,
-                        'duration': duration,
-                        'val_str': val_str,
-                        'val_num': val_num,
-                        'val_bool': val_bool,
-                        'changed': changed,
-                        'val_quality': val_quality,
-                    },
-                    cur=cur,
-                )
+            for row in rows:
+                self.dest.execute(insert_sql, {'item_id': dest_id, **dict(zip(LOG_COPY_COLUMNS, row))}, cur=cur)
 
     def _insert_batch_bulk(self, dest_id: int, rows: list[tuple]) -> None:
         """Multi-row VALUES insert, sub-chunked to BULK_SUBCHUNK_ROWS to
@@ -734,29 +734,16 @@ class DbMigrator:
         (psycopg2.extras.execute_values() etc.) - a further speed step if
         this isn't fast enough, not implemented here."""
         insert_prefix: str = apply_table_names(
-            'INSERT INTO {log}(item_id, time, duration, val_str, val_num, val_bool, changed, val_quality) VALUES ',
-            self.dest_tn,
+            f'INSERT INTO {{log}}(item_id, {", ".join(LOG_COPY_COLUMNS)}) VALUES ', self.dest_tn
         )
         for start in range(0, len(rows), BULK_SUBCHUNK_ROWS):
             chunk: list[tuple] = rows[start : start + BULK_SUBCHUNK_ROWS]
             placeholders: list[str] = []
             params: dict[str, object] = {}
-            for i, (row_time, duration, val_str, val_num, val_bool, changed, val_quality) in enumerate(chunk):
-                placeholders.append(
-                    f'(:item_id{i}, :time{i}, :duration{i}, :val_str{i}, :val_num{i}, :val_bool{i}, :changed{i}, :val_quality{i})'
-                )
-                params.update(
-                    {
-                        f'item_id{i}': dest_id,
-                        f'time{i}': row_time,
-                        f'duration{i}': duration,
-                        f'val_str{i}': val_str,
-                        f'val_num{i}': val_num,
-                        f'val_bool{i}': val_bool,
-                        f'changed{i}': changed,
-                        f'val_quality{i}': val_quality,
-                    }
-                )
+            for i, row in enumerate(chunk):
+                placeholders.append(f'(:item_id{i}, {", ".join(f":{column}{i}" for column in LOG_COPY_COLUMNS)})')
+                params[f'item_id{i}'] = dest_id
+                params.update({f'{column}{i}': value for column, value in zip(LOG_COPY_COLUMNS, row)})
             with self.dest.transaction() as cur:
                 self.dest.execute(insert_prefix + ', '.join(placeholders) + ';', params, cur=cur)
 
