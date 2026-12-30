@@ -384,6 +384,22 @@ class TestDbTests(unittest.TestCase, TestDbBase):
         self.assertEqual(0, result)
         self.assertEqual(3, len(calls))
 
+    def test_verify_keeps_the_reason_of_a_failed_attempt_after_a_successful_retry(self):
+        db = self.db()
+        db.connect()
+        lock = db.lock
+        attempts = []
+
+        def busy_once(timeout=-1):
+            attempts.append(timeout)
+            return lock(timeout) if len(attempts) > 1 else False
+
+        db.lock = busy_once
+        self.assertNotEqual(0, db.verify(retry=3, delay=0))
+        self.assertEqual('could not acquire lock', db.last_verify_reason())
+        db.verify(retry=3, delay=0)
+        self.assertIsNone(db.last_verify_reason())
+
     def test_verify_names_lock_holder_on_contention(self):
         db = self.db()
         db.connect()

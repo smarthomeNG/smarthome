@@ -1086,6 +1086,41 @@ class Database:
             for name, value in saved.items():
                 setattr(conn, name, value)
 
+    def _probe_connection(self, socket_timeout) -> str | None:
+        """Connect if necessary and execute a simple statement, see :meth:`verify`.
+
+        :param socket_timeout: Timeout for the handshake and the statement, or _KEEP_TIMEOUTS.
+        :return: None if the connection works, else the reason why that could not be checked.
+        :raises Exception: any error of the driver; the lock is released then.
+        """
+        if not self.connected():
+            self._connect(socket_timeout)
+
+        if not self.lock(2):
+            self.logger.debug(
+                f'Database [{self._name}]: Could not acquire lock to verify connection{self.lock_holder_description()}'
+            )
+            return 'could not acquire lock'
+        try:
+            # explicit cursor, as fetchone() without one takes the lock itself
+            probe_cur = self.cursor()
+            if probe_cur is None:
+                # closed by another thread since the check above
+                reason = 'connection closed between connect() and lock() acquisition'
+                self.logger.debug(f'Database [{self._name}]: {reason}, retrying')
+                return reason
+            with self._socket_timeouts(socket_timeout):
+                self.fetchone('SELECT 1', cur=probe_cur)
+                probe_cur.close()
+                try:
+                    # On MySQL-family drivers autocommit is off
+                    self.commit()
+                except Exception as e:
+                    self.logger.warning(f'Database [{self._name}]: could not close verify() probe transaction: {e}')
+            return None
+        finally:
+            self.release()
+
     def verify(self, retry=5, delay=5, probe_timeout: float | None = 5):
         """Verifies the connection status and reconnets if required
 
@@ -1121,55 +1156,17 @@ class Database:
         last_reason = None
         while retry > 0:
             attempts += 1
-            locked = False
-
             try:
-                if not self.connected():
-                    self._connect(socket_timeout)
-
-                locked = self.lock(2)
-
-                if locked:
-                    # explicit cursor: fetchone(cur=None) now locks
-                    # internally, so a cur=None call from the same
-                    # thread would deadlock against itself.
-                    probe_cur = self.cursor()
-                    if probe_cur is None:
-                        # connection was closed by another thread in between
-                        # us verifying and using it
-                        last_reason = 'connection closed between connect() and lock() acquisition'
-                        self.logger.debug(f'Database [{self._name}]: {last_reason}, retrying')
-                        self.release()
-                        retry = retry - 1
-                    else:
-                        with self._socket_timeouts(socket_timeout):
-                            self.fetchone('SELECT 1', cur=probe_cur)
-                            probe_cur.close()
-                            try:
-                                # On MySQL-family drivers autocommit is off
-                                self.commit()
-                            except Exception as e:
-                                self.logger.warning(
-                                    f'Database [{self._name}]: could not close verify() probe transaction: {e}'
-                                )
-                        retry = -1
-                        self.release()
-                else:
-                    last_reason = 'could not acquire lock'
-                    self.logger.debug(
-                        'Database [{}]: Could not acquire lock to verify connection{}'.format(
-                            self._name, self.lock_holder_description()
-                        )
-                    )
-                    retry = retry - 1
-
+                failure = self._probe_connection(socket_timeout)
             except Exception as e:
-                last_reason = f'connection error: {e}'
+                failure = f'connection error: {e}'
                 self.logger.debug('Database [{}]: Connection error {}'.format(self._name, e))
-                if locked:
-                    self.release()
                 self.close()
-                retry = retry - 1
+            if failure is None:
+                retry = -1
+            else:
+                last_reason = failure
+                retry -= 1
 
             if retry > 0:
                 time.sleep(delay)
