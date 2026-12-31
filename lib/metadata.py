@@ -19,6 +19,7 @@
 #  along with SmartHomeNG  If not, see <http://www.gnu.org/licenses/>.
 #########################################################################
 
+import hashlib
 import logging
 import os
 import re
@@ -131,6 +132,8 @@ class Metadata:
         # that situation are already required to keep at the shng base dir
         basedir = self._sh.get_basedir() if self._sh is not None else '.'
         filename = os.path.join(basedir, self.relative_filename)
+        self._filename = filename
+        self._file_digest = self._get_file_digest()
         self.meta = _normalize_description_newlines(shyaml.yaml_load(filename, ordered=True))
 
         self.parameters = None
@@ -669,6 +672,18 @@ class Metadata:
                 )
                 return False
         return True
+
+    def _get_file_digest(self) -> bytes | None:
+        """Returns a hash of the definition file, None if it cannot be read."""
+        try:
+            with open(self._filename, 'rb') as f:
+                return hashlib.sha256(f.read()).digest()
+        except OSError:
+            return None
+
+    def _changed_on_disk(self) -> bool:
+        """Tells whether the definition file has another content than when this object was created."""
+        return self._get_file_digest() != self._file_digest
 
     def get_version(self):
         """

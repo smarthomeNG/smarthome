@@ -1,19 +1,24 @@
 """
-Tests for modules/admin/api_plugins.py's PluginsConfigController.read() - the plugin list of shngadmin's
-plugin configuration page.
+Tests for modules/admin/api_plugins.py: the plugin list of shngadmin's plugin configuration page
+(PluginsConfigController.read()) and the plugins offered for adding (PluginsInstalledController.read()).
 """
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock
+from typing import Any
 
 from . import common
 from tests.mock.core import MockSmartHome
 
 common.register_shng_log_levels()
 
-from modules.admin.api_plugins import PluginsConfigController
+import lib.shyaml as shyaml
+from lib.metadata import Metadata
+from modules.admin.api_plugins import PluginsConfigController, PluginsInstalledController
 from modules.admin.pullimpact import PendingReloads
 
 
@@ -47,6 +52,78 @@ class TestReloadPending(unittest.TestCase):
 
     def test_nothing_is_marked_by_default(self):
         self.assertFalse(any(section['_reload_pending'] for section in self.sections().values()))
+
+    def test_marks_a_loaded_plugin_whose_metadata_changed_on_disk(self):
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base)
+        write_plugin(base, 'swapped', '1.0.0')
+        self.sh._base_dir = base
+        plugin: Any = self.plugins.return_plugin('lone_enabled')
+        plugin.metadata = Metadata(self.sh, 'swapped', 'plugin')
+        self.assertFalse(self.sections()['lone_enabled']['_reload_pending'])
+
+        write_plugin(base, 'swapped', '1.0.1')
+        self.assertTrue(self.sections()['lone_enabled']['_reload_pending'])
+
+        plugin.metadata = Metadata(self.sh, 'swapped', 'plugin')
+        self.assertFalse(self.sections()['lone_enabled']['_reload_pending'])
+
+
+def write_plugin(base, name, version):
+    """Writes the plugin.yaml of a plugin below base, replacing the file like git does."""
+    directory = os.path.join(base, 'plugins', name)
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, 'new'), 'w') as f:
+        f.write(
+            f"plugin:\n    type: system\n    version: {version}\n    description:\n        de: 'x'\n        en: 'x'\n"
+        )
+    os.replace(os.path.join(directory, 'new'), os.path.join(directory, 'plugin.yaml'))
+
+
+class TestInstalledPlugins(unittest.TestCase):
+    def setUp(self):
+        self.base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.base)
+        self.sh = MockSmartHome()
+        self.sh._base_dir = self.base
+        self.sh.shng_status = {'code': 20}
+        self.sh.get_config_dir = lambda config: os.path.join(self.base, config)
+        write_plugin(self.base, 'one', '1.0.0')
+        write_plugin(self.base, 'two', '2.0.0')
+        self.controller = PluginsInstalledController(_FakeModule(self.sh))
+
+    def versions(self):
+        return {name: data['version'] for name, data in json.loads(self.controller.read()).items()}
+
+    def test_follows_changes_on_disk(self):
+        self.assertEqual({'one': '1.0.0', 'two': '2.0.0'}, self.versions())
+
+        write_plugin(self.base, 'one', '1.0.1')
+        write_plugin(self.base, 'three', '3.0.0')
+        shutil.rmtree(os.path.join(self.base, 'plugins', 'two'))
+
+        self.assertEqual({'one': '1.0.1', 'three': '3.0.0'}, self.versions())
+
+    def test_follows_a_directory_replaced_by_a_link(self):
+        self.versions()
+        plugins = os.path.join(self.base, 'plugins')
+        write_plugin(os.path.join(self.base, 'elsewhere'), 'one', '9.0.0')
+        os.rename(os.path.join(plugins, 'one'), os.path.join(self.base, 'original'))
+        os.symlink(os.path.join(self.base, 'elsewhere', 'plugins', 'one'), os.path.join(plugins, 'one'))
+        self.assertEqual('9.0.0', self.versions()['one'])
+
+        os.remove(os.path.join(plugins, 'one'))
+        os.rename(os.path.join(self.base, 'original'), os.path.join(plugins, 'one'))
+        self.assertEqual('1.0.0', self.versions()['one'])
+
+    def test_reads_unchanged_files_only_once(self):
+        with unittest.mock.patch('modules.admin.api_plugins.shyaml.yaml_load', wraps=shyaml.yaml_load) as load:
+            self.versions()
+            self.versions()
+            self.assertEqual(2, load.call_count)
+            write_plugin(self.base, 'one', '1.0.1')
+            self.versions()
+            self.assertEqual(3, load.call_count)
 
 
 class TestMissingPlugin(unittest.TestCase):

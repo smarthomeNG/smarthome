@@ -23,7 +23,6 @@
 import os
 import logging
 import json
-import collections
 import requests
 import time
 import threading
@@ -63,8 +62,43 @@ class PluginsInstalledController(RESTResource):
             __name__.split('.')[0] + '.' + __name__.split('.')[1] + '.' + __name__.split('.')[2][4:]
         )
 
-        self.plugin_data = {}
-        return
+        # per plugin directory: stamp of its plugin.yaml and the data read from it, None if it is not usable
+        self._plugin_data: dict[str, tuple[tuple[int, ...], dict | None]] = {}
+
+    @staticmethod
+    def _file_stamp(filename: str) -> tuple[int, ...] | None:
+        """Returns a value that changes when the file is edited or replaced, None if there is no such file."""
+        try:
+            stat = os.stat(filename)
+        except OSError:
+            return None
+        return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+    def _read_plugin_data(self, name: str, filename: str) -> dict | None:
+        """
+        Returns the data of one plugin from its plugin.yaml
+
+        :param name: name of the plugin directory
+        :param filename: full path of the plugin.yaml
+        :return: data for the client, None if the file is not usable
+        """
+        plg_yaml = shyaml.yaml_load(filename)
+        if plg_yaml is None:
+            self.logger.warning(f"PluginsInstalledController.read(): Plugin '{name}': plugin.yaml cannot be read")
+            return None
+        plg_data = plg_yaml.get('plugin', None)
+        if plg_data is None:
+            self.logger.info(f"- plugin.yaml has no section 'plugin': {name}")
+            return None
+        return {
+            'type': plg_data.get('type', ''),
+            'description': plg_data.get('description', {'de': '', 'en': ''}),
+            'version': plg_data.get('version', ''),
+            'state': plg_data.get('state', ''),
+            'documentation': plg_data.get('documentation', ''),
+            'multi_instance': plg_data.get('multi_instance', ''),
+            'configuration_needed': plg_data.get('configuration_needed', True),
+        }
 
     # ======================================================================
     #  GET /api/plugins/installed
@@ -72,58 +106,31 @@ class PluginsInstalledController(RESTResource):
     def read(self, id=None):
         """
         return an object with data about all installed plugins
+
+        Only files that are new or changed since the last request are parsed.
         """
         self.logger.info('PluginsInstalledController(): index')
         if self._sh.shng_status['code'] < 20:
             self.logger.error('PluginsInstalledController.read(): SmartHomeNG has not yet finished initialization')
             return json.dumps({})
 
-        if self.plugin_data == {}:
-            plugins_list = sorted(os.listdir(self.plugins_dir))
-            self.logger.info(
-                "PluginsInstalledController.read(): plugin_list (sollte sortiert sein) = '{}'".format(plugins_list)
-            )
+        known = self._plugin_data
+        current = {}
+        for name in sorted(os.listdir(self.plugins_dir)):
+            if name[0] in ['.', '_']:
+                continue
+            filename = os.path.join(self.plugins_dir, name, 'plugin.yaml')
+            stamp = self._file_stamp(filename)
+            if stamp is None:
+                self.logger.info(f'- no plugin.yaml: {name}')
+                continue
+            if name in known and known[name][0] == stamp:
+                current[name] = known[name]
+            else:
+                current[name] = (stamp, self._read_plugin_data(name, filename))
+        self._plugin_data = current
 
-            self.logger.info('- plugins_list_sorted = {}'.format(plugins_list))
-            for p in plugins_list:
-                if p[0] not in ['.', '_']:
-                    if os.path.isfile(os.path.join(self.plugins_dir, p, 'plugin.yaml')):
-                        plg_yaml = shyaml.yaml_load(os.path.join(os.path.join(self.plugins_dir, p, 'plugin.yaml')))
-                        if plg_yaml is None:
-                            self.logger.warning(
-                                "PluginsInstalledController.read(): Plugin '{}': plugin.yaml cannot be read".format(p)
-                            )
-                        else:
-                            plg_data = plg_yaml.get('plugin', None)
-                            if plg_data is None:
-                                self.logger.info("- plugin.yaml has no section 'plugin': {}".format(p))
-                            else:
-                                # self.plugin_data[p] = {}
-                                self.plugin_data[p] = collections.OrderedDict()
-                                self.plugin_data[p]['type'] = plg_data.get('type', '')
-                                description = plg_data.get('description', {'de': '', 'en': ''})
-
-                                # self.plugin_data[p]['description'] = description.get(default_language, '')
-                                # if self.plugin_data[p]['description'] == '':
-                                #     self.plugin_data[p]['description'] = description[self.fallback_language_order[0]]
-                                # if self.plugin_data[p]['description'] == '':
-                                #     self.plugin_data[p]['description'] = description[self.fallback_language_order[1]]
-
-                                self.plugin_data[p]['description'] = description
-
-                                self.plugin_data[p]['version'] = plg_data.get('version', '')
-                                self.plugin_data[p]['state'] = plg_data.get('state', '')
-                                self.plugin_data[p]['documentation'] = plg_data.get('documentation', '')
-                                self.plugin_data[p]['multi_instance'] = plg_data.get('multi_instance', '')
-                                self.plugin_data[p]['configuration_needed'] = plg_data.get('configuration_needed', True)
-                    else:
-                        self.logger.info('- no plugin.yaml: {}'.format(p))
-        self.logger.info(
-            "PluginsInstalledController.read(): Plugin Liste (sollte sortiert sein), json.dumps(self.plugin_data) = '{}'".format(
-                json.dumps(self.plugin_data)
-            )
-        )
-        return json.dumps(self.plugin_data, sort_keys=True)
+        return json.dumps({name: data for name, (_, data) in current.items() if data is not None}, sort_keys=True)
 
     read.expose_resource = True
     read.authentication_needed = True
@@ -228,6 +235,8 @@ class PluginsConfigController(RESTResource):
                 except AttributeError:
                     _conf[confplg]['_running'] = False
                 try:
+                    if plginstance.metadata._changed_on_disk():
+                        _conf[confplg]['_reload_pending'] = True
                     plginstance.metadata.get_string('type')
                     _conf[confplg]['_meta'] = plginstance.metadata.meta
                     _conf[confplg]['_description'] = plginstance.metadata.meta['plugin']['description']
@@ -250,7 +259,7 @@ class PluginsConfigController(RESTResource):
     read.authentication_needed = True
     read.api_doc = [
         ApiDoc(
-            summary='Configuration of all currently configured plugins; `_reload_pending` marks plugins whose files a pull updated',
+            summary='Configuration of all currently configured plugins; `_reload_pending` marks loaded plugins whose files a pull updated or whose plugin.yaml changed on disk',
             method='get',
             path='/plugins/config/',
             tags=['plugins'],
