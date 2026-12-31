@@ -46,10 +46,8 @@ They can be used the following way: To call eg. **xxx()**, use the following syn
 
 """
 
-import ast
 import gc
 import ctypes
-import graphlib
 import inspect
 import sys
 
@@ -61,7 +59,7 @@ import os.path  # until Backend is modified
 from types import ModuleType
 from typing import NamedTuple
 
-from importlib import import_module, reload
+from importlib import import_module, invalidate_caches
 from importlib.util import find_spec
 
 import lib.config
@@ -994,7 +992,7 @@ class Plugins:
             unloaded.append(name)
 
         logger.info(f'Reloading plugin {configname}, step 3: reload plugin code')
-        if not self._reload_module_tree(classpath, mymodule):
+        if not self._reimport_modules(classpath, mymodule):
             logger.warning(f'Reloading plugin {configname}: error reloading plugin code')
             return False
 
@@ -1029,139 +1027,41 @@ class Plugins:
                 self.start_plugin(name)
         return success
 
-    def _reload_module_tree(self, classpath: str, mymodule: str) -> bool:
+    @staticmethod
+    def _forget_modules(classpath: str, mymodule: str):
         """
-        Reloads a plugin's own top-level module and every submodule of its
-        package already present in sys.modules (e.g. a webif submodule) -
-        not just the top-level module. reload() only re-executes the module
-        it's called on; a `from .webif import WebInterface` line inside a
-        reloaded top-level module just rebinds to whatever's already cached
-        in sys.modules for the submodule, so without this, edits to
-        locally-imported submodules never take effect.
+        Removes a plugin's package, all its submodules and mymodule from sys.modules, so they are imported anew.
 
-        reload() itself doesn't cascade to what a module imports, so the
-        reload order matters too: if module A imports a name from sibling
-        module B, A must be reloaded *after* B, or A's `from .b import x`
-        line rebinds to whatever's still cached for B at that moment. The
-        order is derived from each candidate's own import statements
-        (static-parsed, not guessed from nesting depth), topologically
-        sorted so dependencies always reload before their dependents.
+        :param classpath: the plugin's package path (e.g. 'plugins.hue2')
+        :param mymodule: the module the plugin's class is defined in, may be outside of classpath
+        """
+        for name in list(sys.modules):
+            if name in (classpath, mymodule) or name.startswith(classpath + '.'):
+                del sys.modules[name]
+
+    def _reimport_modules(self, classpath: str, mymodule: str) -> bool:
+        """
+        Imports a plugin's code from disk again, including all submodules of its package.
+
+        The modules are imported anew instead of being passed to importlib.reload(): that works for any order and
+        for circular imports, and submodules that no longer exist are gone. No instance of the plugin may be loaded.
+
+        If the import fails, nothing of the plugin stays imported: a later load_plugin() uses the code on disk then.
 
         :param classpath: the plugin's package path (e.g. 'plugins.hue2')
         :param mymodule: the module the plugin's class is actually defined
             in - usually the same as classpath, but may be a submodule of it
-        :return: True if every module reloaded successfully
+        :return: True if the plugin's code was imported
         """
-        prefix = classpath + '.'
-        candidates = {name for name in sys.modules if name == classpath or name.startswith(prefix)}
-        candidates.add(mymodule)  # may be defined outside classpath's own package tree
-
-        order = self._reload_order(candidates, mymodule)
-
-        for name in order:
-            module = sys.modules.get(name)
-            if module is None:
-                continue
-            try:
-                reload(module)
-            except Exception as e:
-                logger.warning(f'_reload_module_tree: error reloading {name}: {e}')
-                return False
+        self._forget_modules(classpath, mymodule)
+        invalidate_caches()
+        try:
+            import_module(mymodule)
+        except Exception as e:
+            logger.warning(f'_reimport_modules: error importing {mymodule}: {e}')
+            self._forget_modules(classpath, mymodule)
+            return False
         return True
-
-    def _reload_order(self, candidates: set, mymodule: str) -> list:
-        """
-        Determines a reload order for `candidates` (a set of sys.modules
-        keys) in which each module's own dependencies - on other members of
-        `candidates` - are reloaded before it, derived from parsing each
-        module's actual import statements. mymodule is always placed last,
-        since load_plugin() re-fetches the plugin's class from it
-        immediately after reloading finishes.
-
-        Falls back to [mymodule] only (i.e. the old, pre-submodule-aware
-        behavior) if the imports form a cycle - reload() has no sane
-        semantics for a true import cycle, so this is a defined, safe
-        degradation rather than an unhandled exception out of reload_plugin().
-
-        :param candidates: module names (sys.modules keys) to consider
-        :param mymodule: the module to always reload last
-        :return: module names in dependency order
-        """
-        graph = {name: self._module_local_dependencies(name, candidates) for name in candidates}
-
-        try:
-            order = list(graphlib.TopologicalSorter(graph).static_order())
-        except graphlib.CycleError as e:
-            logger.warning(
-                f"_reload_module_tree: circular import detected among {mymodule}'s submodules ({e}), "
-                f'falling back to reloading {mymodule} only'
-            )
-            return [mymodule]
-
-        if mymodule in order:
-            order.remove(mymodule)
-        order.append(mymodule)
-        return order
-
-    @staticmethod
-    def _runtime_nodes(tree: ast.AST):
-        """
-        Yields the nodes of `tree` like ast.walk(), without the bodies of
-        `if TYPE_CHECKING:` / `if typing.TYPE_CHECKING:` blocks (their else
-        branches run and are kept).
-        """
-        pending = [tree]
-        while pending:
-            node = pending.pop()
-            yield node
-            if isinstance(node, ast.If):
-                test = node.test
-                name = test.id if isinstance(test, ast.Name) else test.attr if isinstance(test, ast.Attribute) else None
-                if name == 'TYPE_CHECKING':
-                    pending.extend(node.orelse)
-                    continue
-            pending.extend(ast.iter_child_nodes(node))
-
-    @staticmethod
-    def _module_local_dependencies(name: str, candidates: set) -> set:
-        """
-        Statically parses module `name`'s own import statements and returns
-        which members of `candidates` it imports from (directly or as a
-        submodule) - i.e. which of them must be reloaded before it.
-
-        Imports below `if TYPE_CHECKING:` never run and are no dependencies.
-        """
-        module = sys.modules.get(name)
-        if module is None:
-            return set()
-        try:
-            tree = ast.parse(inspect.getsource(module))
-        except (OSError, SyntaxError, TypeError):
-            return set()
-
-        package = module.__package__ or ''
-        dependencies = set()
-        for node in Plugins._runtime_nodes(tree):
-            targets = []
-            if isinstance(node, ast.ImportFrom):
-                if node.level > 0:
-                    bits = package.rsplit('.', node.level - 1)
-                    base = bits[0] if bits[0] else None
-                    if base is None:
-                        continue
-                    base_target = f'{base}.{node.module}' if node.module else base
-                else:
-                    if not node.module:
-                        continue
-                    base_target = node.module
-                targets.append(base_target)
-                # `from .pkg import sub` - sub may itself be a submodule
-                targets.extend(f'{base_target}.{alias.name}' for alias in node.names)
-            elif isinstance(node, ast.Import):
-                targets.extend(alias.name for alias in node.names)
-
-            dependencies.update(target for target in targets if target in candidates and target != name)
-        return dependencies
 
     def _all_threads(self) -> list['PluginWrapper']:
         """

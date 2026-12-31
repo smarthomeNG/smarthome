@@ -1,6 +1,7 @@
 from . import common
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
@@ -307,13 +308,60 @@ class TestReloadSubmodules(unittest.TestCase):
             'an import below `if TYPE_CHECKING:` is no import cycle and must not disable submodule reloading',
         )
 
+    FIXTURE_DIR = os.path.dirname(HELPER_PATH)
+
+    def _message(self) -> str:
+        """Returns the message of the loaded plugin, which comes from helper.py."""
+        plugin: Any = self.plugins.return_plugin('submodulereload')
+        return plugin.get_message()
+
+    def _add_module(self, *path):
+        """Lets helper.py use an additional module, returns the full path of the module's file."""
+        filename = os.path.join(self.FIXTURE_DIR, *path)
+        self.addCleanup(shutil.rmtree, os.path.join(self.FIXTURE_DIR, 'extra'), ignore_errors=True)
+        os.makedirs(os.path.dirname(filename), exist_ok=True)
+        with open(filename, 'w') as f:
+            f.write("def get_extra():\n    return 'from the additional module'\n")
+        self._write_helper(
+            'from . import extra\nfrom .extra.values import get_extra\n\n\ndef get_message():\n    return get_extra()\n'
+        )
+        return filename
+
+    def test_reload_after_a_submodule_was_removed(self):
+        with open(self.HELPER_PATH) as f:
+            original_source = f.read()
+        filename = self._add_module('extra', 'values.py')
+        init = os.path.join(os.path.dirname(filename), '__init__.py')
+        open(init, 'w').close()
+        self.assertTrue(self.plugins.reload_plugin('submodulereload'))
+        self.assertEqual(self._message(), 'from the additional module')
+
+        # like git, leave a directory that contains untracked files (__pycache__)
+        os.remove(filename)
+        os.remove(init)
+        os.makedirs(os.path.join(self.FIXTURE_DIR, 'extra', '__pycache__'), exist_ok=True)
+        self._write_helper(original_source)
+
+        self.assertTrue(self.plugins.reload_plugin('submodulereload'))
+        self.assertEqual(self._message(), 'original')
+        package = 'tests.fixture_reload_submodule_plugin'
+        self.assertNotIn(f'{package}.extra', sys.modules)
+        self.assertNotIn(f'{package}.extra.values', sys.modules)
+        self.assertFalse(hasattr(sys.modules[package], 'extra'))
+
+    def test_load_after_a_failed_reload_uses_the_code_on_disk(self):
+        conf = self.plugins.refresh_plugin_config().conf['submodulereload']
+        self._write_helper('this is no python code\n')
+        self.assertFalse(self.plugins.reload_plugin('submodulereload'))
+
+        self._write_helper("def get_message():\n    return 'repaired'\n")
+
+        self.assertTrue(self.plugins.load_plugin('submodulereload', conf))
+        self.assertEqual(self._message(), 'repaired')
+
     def test_reload_does_not_raise_on_a_circular_import_among_submodules(self):
         # module_a.py and module_b.py (tests/fixture_reload_cycle_plugin/)
-        # import from each other - graphlib.TopologicalSorter has no valid
-        # order for a true cycle and raises CycleError internally;
-        # reload_plugin() must not let that escape, and must still leave a
-        # working plugin behind (falls back to reloading the top-level
-        # module only, same as the pre-submodule-aware behavior).
+        # import from each other, so there is no order to reload them in.
         myplugin = self.plugins.return_plugin('cyclereload')
         self.assertEqual(myplugin.get_cycle_value(), 'a+b(of tests.fixture_reload_cycle_plugin.module_a)')
 
@@ -324,7 +372,7 @@ class TestReloadSubmodules(unittest.TestCase):
         self.assertEqual(
             myplugin.get_cycle_value(),
             'a+b(of tests.fixture_reload_cycle_plugin.module_a)',
-            'the plugin must still be functional after falling back',
+            'the plugin must still be functional after the reload',
         )
 
 
