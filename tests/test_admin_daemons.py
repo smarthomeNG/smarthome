@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,26 @@ class ServicesTestCase(unittest.TestCase):
     def closed_port(self):
         with socket.create_server(('127.0.0.1', 0)) as server:
             return server.getsockname()[1]
+
+
+class TestShellOutput(unittest.TestCase):
+    """Runs a real command."""
+
+    def run_capturing_stderr(self, command):
+        """Return the output and what the shell wrote to this process' stderr."""
+        saved = os.dup(2)
+        with tempfile.TemporaryFile() as captured:
+            os.dup2(captured.fileno(), 2)
+            try:
+                output = daemons.shell_output(command)
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            captured.seek(0)
+            return output, captured.read()
+
+    def test_missing_program_leaves_no_shell_error(self):
+        self.assertEqual(('', b''), self.run_capturing_stderr('shng-no-such-program -V'))
 
 
 class TestVisibility(ServicesTestCase):

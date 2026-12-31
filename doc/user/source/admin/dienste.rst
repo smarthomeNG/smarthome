@@ -96,7 +96,8 @@ von SmartHomeNG läuft oder ein geladenes Plugin bzw. Modul es benötigt:
 
 Der Status ist einer der folgenden:
 
-* Name und Version: das Programm läuft auf dem Rechner von SmartHomeNG
+* Name und Version: das Programm läuft auf dem Rechner von SmartHomeNG. Läuft es dort in einem Container, fehlt die
+  Version.
 * **Erreichbar**: das Programm läuft nicht auf diesem Rechner, antwortet aber unter der angezeigten Adresse. Bei
   Zigbee2MQTT meldet die Bridge über MQTT, dass sie online ist.
 * **Nicht aktiv**: das Programm wird benötigt, antwortet aber nicht

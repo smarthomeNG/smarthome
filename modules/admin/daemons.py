@@ -9,6 +9,7 @@ loaded plugin or module needs it at a known address. :func:`service_status` retu
 
 import os
 import re
+import shutil
 import socket
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -208,10 +209,14 @@ SERVICES: tuple[Service, ...] = (
 
 def shell_output(command: str, include_stderr: bool = False) -> str:
     """
-    Run ``command`` through the shell and return its output.
+    Run ``command`` through the shell and return its output, empty if its program is not installed here.
+
+    A program running in a container is in the process list, but the host cannot start it.
 
     :param include_stderr: append the output written to stderr (some daemons print their version there)
     """
+    if shutil.which(command.split()[0]) is None:
+        return ''
     if include_stderr:
         stdout, stderr = Utils.execute_subprocess(command)
         return stdout + stderr
