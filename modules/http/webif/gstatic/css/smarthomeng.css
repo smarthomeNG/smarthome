@@ -113,7 +113,8 @@ table td.truncate {
   white-space: nowrap;
 }
 
-table td.truncate:active {
+/* pressing a control in the cell must not reflow it, the control would move away from the pointer */
+table td.truncate:active:not(:has(:is(a, button, input, select, label):active)) {
   text-overflow: clip;
   white-space: normal;
   word-break: break-all;
