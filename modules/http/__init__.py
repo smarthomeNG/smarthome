@@ -90,7 +90,7 @@ cherrypy.tools.shng_login = cherrypy.Tool('before_handler', login, priority=1)
 
 
 class Http(Module):
-    version = '1.9.0'
+    version = '1.9.1'
     _shortname = ''
     _longname = 'CherryPy http module for SmartHomeNG'
 
@@ -1211,11 +1211,22 @@ class ModuleApp:
     def index(self):
         """
         This method is exposed to CherryPy. It implements the page 'index.html'
+
+        A services port of its own leads to the list of services, every other port (http, https) to the start url.
+
+        :return: HTML page redirecting the browser, empty if the list to show is disabled
+        :rtype: str
         """
         self.mod.logger.info(
             f"ModuleApp: local.name '{cherrypy.request.local.name}', local.port '{cherrypy.request.local.port}'"
         )
-        if cherrypy.request.local.port == self.mod._port:
+        services_only = self.mod._servicesport != self.mod._port
+        if services_only and cherrypy.request.local.port == self.mod._servicesport:
+            if self.mod._showservicelist:
+                result = 'services'
+            else:
+                return ''
+        else:
             if self.starturl in self.mod._applications.keys():
                 result = self.starturl
             else:
@@ -1223,11 +1234,6 @@ class ModuleApp:
                     result = 'plugins'
                 else:
                     return ''
-        else:
-            if self.mod._showservicelist:
-                result = 'services'
-            else:
-                return ''
         result = '<html><meta http-equiv="refresh" content="0; URL=/' + result + '"></html>'
         return result
 
