@@ -421,6 +421,8 @@
     "SYNC_NOT_CREATED": "{{count}} expected item(s) could not be created (details in the SmartHomeNG log):",
     "SYNC_CREATE_ERRORS": "Items that could not be created:",
     "ALERT": {
+      "INVALID_VALUE": "Invalid value",
+      "ENTERED_VALUE": "Entered value",
       "NOT NUMERIC": "ERROR: The entered value is not numeric!",
       "INVALID SCENE NUMBER": "ERROR: Scene numbers have to be between 0 and 63!",
       "VALUE REJECTED": "ERROR: The item did not accept the value!"
@@ -636,6 +638,7 @@
     "UNLOAD_CONFIRM": "Confirm unloading",
     "UNLOAD_CONFIRM_TEXT": "Unload the plugin '{{config}}'? It stops working until it is loaded again. The configuration is kept.",
     "RELOAD_FAILED": "The plugin could not be reloaded.",
+    "INVALID_STRUCTURE": "is not a valid list or structure. Lists and structures with entries such as {\"room\": 3} must be valid JSON, e.g. [{\"room\": 3}]",
     "INVALID_HOSTNAME": "is not a valid hostname or IP address",
     "NOT_LOADED": "Not loaded",
     "UNLOADED": "Plugin unloaded",
@@ -737,6 +740,7 @@
   "LOGS": {
     "LOGFILE": "Log",
     "FILTER": "Filter",
+    "FILTER_ACTIVE": "Filter active",
     "SCROLL_DOWN": "Scroll down",
     "ENTER_FULLSCREEN": "Expand editor to fill the window",
     "EXIT_FULLSCREEN": "Restore editor to normal size",
@@ -905,6 +909,7 @@
     "BACK_ONLINE": "Reconnected"
   },
   "COMMON": {
+    "LOADING": "Loading …",
     "FILE_EXISTS_TITLE": "File Already Exists",
     "FILE_EXISTS_HINT": "A file named '{{filename}}' already exists.",
     "NO_DATA": "No data available"

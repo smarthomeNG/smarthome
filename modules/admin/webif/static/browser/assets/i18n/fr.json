@@ -405,6 +405,8 @@
     "SYNC_NOT_CREATED": "{{count}} item(s) attendu(s) n'ont pas pu être créés (détails dans le journal de SmartHomeNG) :",
     "SYNC_CREATE_ERRORS": "Items qui n'ont pas pu être créés :",
     "ALERT": {
+      "INVALID_VALUE": "Valeur non valide",
+      "ENTERED_VALUE": "Valeur saisie",
       "NOT NUMERIC": "ERREUR: La valeur entrée n'est pas numérique!",
       "INVALID SCENE NUMBER": "ERREUR: Les numéros de scènes doivent être compris entre 0 er 63!",
       "VALUE REJECTED": "ERREUR: L'item n'a pas accepté la valeur!"
@@ -609,6 +611,7 @@
     "UNLOAD_CONFIRM": "Confirmer le déchargement",
     "UNLOAD_CONFIRM_TEXT": "Décharger le plugin '{{config}}' ? Il ne fonctionnera plus avant d'être rechargé. La configuration est conservée.",
     "RELOAD_FAILED": "Le plugin n'a pas pu être rechargé.",
+    "INVALID_STRUCTURE": "n'est pas une liste ou une structure valide. Les listes et structures avec des entrées comme {\"room\": 3} doivent être du JSON valide, par ex. [{\"room\": 3}]",
     "INVALID_HOSTNAME": "n'est pas un nom d'hôte ou une adresse IP valide",
     "NOT_LOADED": "Non chargé",
     "UNLOADED": "Plugin déchargé",
@@ -710,6 +713,7 @@
   "LOGS": {
     "LOGFILE": "Fichier journal",
     "FILTER": "Filtre",
+    "FILTER_ACTIVE": "Filtre actif",
     "SCROLL_DOWN": "Défiler vers le bas",
     "ENTER_FULLSCREEN": "Agrandir l'éditeur pour remplir la fenêtre",
     "EXIT_FULLSCREEN": "Restaurer l'éditeur à sa taille normale",
@@ -798,7 +802,7 @@
     "CHECK": "Vérifier",
     "DOWNLOAD": "Télécharger",
     "RESTORE": "Restaurer",
-    "CLEAR_FILTER": "Supprimer fultre",
+    "CLEAR_FILTER": "Supprimer le filtre",
     "NEW_DEFINITION_FILE": "Nouveau fichier",
     "NEW_GROUP": "Nouveau groupe",
     "NEW_LOGIC": "Nouvelle logique",
@@ -873,6 +877,7 @@
     "BACK_ONLINE": "Reconnecté"
   },
   "COMMON": {
+    "LOADING": "Chargement …",
     "FILE_EXISTS_TITLE": "Fichier déjà existant",
     "FILE_EXISTS_HINT": "Un fichier nommé '{{filename}}' existe déjà.",
     "NO_DATA": "Aucune donnée disponible"
