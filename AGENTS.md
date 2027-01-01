@@ -115,6 +115,8 @@ to rely on, CI does not check formatting or pyright.
 
 - Never weaken or rewrite failing test to make it pass. Test wrong -> say so, change as separate,
   explained step.
+- Tests fail after change elsewhere (core, other plugin) -> that change is suspect, not the tests. Same failure in
+  several plugins = cause in core: fix there, do not adapt plugin tests one by one.
 - Exercise real implementation. Mock only boundary (device, network, broker, clock). Asserting what
   mock returns tests nothing.
 - Core tests in `tests/`, fixtures `tests/fixture_*`, never import plugin code.
