@@ -36,7 +36,7 @@ from lib.metadata import Metadata
 from lib.constants import YAML_FILE, DIR_PLUGINS
 
 from .api_plugin import ensure_plugin_yaml_backup
-from .pluginstate import is_paused, reload_reasons, running_values
+from .pluginstate import InstalledVersions, file_stamp, is_paused, reload_reasons, running_values
 from .rest import ApiDoc, RESTResource
 
 
@@ -65,15 +65,6 @@ class PluginsInstalledController(RESTResource):
 
         # per plugin directory: stamp of its plugin.yaml and the data read from it, None if it is not usable
         self._plugin_data: dict[str, tuple[tuple[int, ...], dict | None]] = {}
-
-    @staticmethod
-    def _file_stamp(filename: str) -> tuple[int, ...] | None:
-        """Returns a value that changes when the file is edited or replaced, None if there is no such file."""
-        try:
-            stat = os.stat(filename)
-        except OSError:
-            return None
-        return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
     def _read_plugin_data(self, name: str, filename: str) -> dict | None:
         """
@@ -121,7 +112,7 @@ class PluginsInstalledController(RESTResource):
             if name[0] in ['.', '_']:
                 continue
             filename = os.path.join(self.plugins_dir, name, 'plugin.yaml')
-            stamp = self._file_stamp(filename)
+            stamp = file_stamp(filename)
             if stamp is None:
                 self.logger.info(f'- no plugin.yaml: {name}')
                 continue
@@ -277,6 +268,22 @@ class PluginsStateController(RESTResource):
         self._sh = module._sh
         self.module = module
         self.plugins = Plugins.get_instance()
+        self._installed_versions = InstalledVersions()
+
+    def _definition_file(self, section: dict | None, plugin) -> str:
+        """
+        Return the path of the plugin.yaml that is used when a plugin is loaded the next time
+
+        :param section: content of the section in etc/plugin.yaml, None if it does not exist any more
+        :param plugin: the loaded plugin, None if it is not loaded
+        """
+        if plugin is not None:
+            return plugin.metadata._filename
+        section = section or {}
+        directory = Plugins._section_plugin_name(section)
+        version = str(section.get('plugin_version') or '').lower()
+        frozen = f'_pv_{version.replace(".", "_")}' if version else ''
+        return os.path.join(self._sh.get_basedir(), DIR_PLUGINS, directory, frozen, 'plugin.yaml')
 
     def read(self, id=None):
         """
@@ -284,7 +291,8 @@ class PluginsStateController(RESTResource):
 
         :return: JSON list of objects with ``configname``, ``pluginname``, ``enabled`` (loaded at the next start),
             ``loaded``, ``running``, ``paused`` (somebody set its pause item), ``failure`` (why the last load or start
-            failed: ``phase``, ``reason`` and ``time``, or null) and ``reload_reasons`` (see :func:`reload_reasons`)
+            failed: ``phase``, ``reason`` and ``time``, or null), ``reload_reasons`` (see :func:`reload_reasons`) and
+            ``installed_version`` (on disk; a loaded plugin may still run another one)
         """
         plugins = self.plugins or Plugins.get_instance()
         if plugins is None:
@@ -316,6 +324,7 @@ class PluginsStateController(RESTResource):
                     'paused': plugin is not None and is_paused(plugin),
                     'failure': failure and failure._asdict(),
                     'reload_reasons': reload_reasons(plugins, self.module.pending_plugin_reloads, name, section),
+                    'installed_version': self._installed_versions.get(self._definition_file(section, plugin)),
                 }
             )
         return json.dumps(states)
@@ -324,11 +333,11 @@ class PluginsStateController(RESTResource):
     read.authentication_needed = True
     read.api_doc = [
         ApiDoc(
-            summary='Wanted and actual state of all plugins: enabled in etc/plugin.yaml, loaded, running, paused by the pause item, last failure, reasons to load it again',
+            summary='Wanted and actual state of all plugins: enabled in etc/plugin.yaml, loaded, running, paused by the pause item, last failure, reasons to load it again, version on disk',
             method='get',
             path='/plugins/state/',
             tags=['plugins'],
-            response_example='[{"configname": "knx", "pluginname": "knx", "enabled": true, "loaded": true, "running": true, "paused": false, "failure": null, "reload_reasons": ["config"]}]',
+            response_example='[{"configname": "knx", "pluginname": "knx", "enabled": true, "loaded": true, "running": true, "paused": false, "failure": null, "reload_reasons": ["config"], "installed_version": "2.1.0"}]',
         )
     ]
 

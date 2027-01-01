@@ -66,7 +66,7 @@ suburl = 'admin'
 
 
 class Admin(Module):
-    version = '2.3.0'
+    version = '2.4.0'
     longname = 'Admin module for SmartHomeNG'
     _port = 0
 

@@ -99,7 +99,7 @@ A request to an endpoint that needs authentication without a valid JWT gets HTTP
 - `GET /api/plugins/installed/` — full metadata for every plugin in the `plugins/` directory.
 - `GET /api/plugins/config/` — configuration of all currently configured plugins.
 - `GET /api/plugins/info/` — plugin metadata for the plugin-list page.
-- `GET /api/plugins/state/` — enabled/loaded/running/paused per section of `etc/plugin.yaml`, the last failed load or start (`failure`) and what changed since the plugin was loaded (`reload_reasons`); parses no metadata, so it can be polled.
+- `GET /api/plugins/state/` — enabled/loaded/running/paused per section of `etc/plugin.yaml`, the last failed load or start (`failure`) and what changed since the plugin was loaded (`reload_reasons`) and the version on disk (`installed_version`); parses no metadata, so it can be polled.
 - `GET /api/plugins/logicparams/` — plugin-contributed logic-parameter metadata.
 - `GET /api/plugins/api/` — plugin API metadata.
 

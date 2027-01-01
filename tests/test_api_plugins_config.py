@@ -68,6 +68,66 @@ class TestState(unittest.TestCase):
         self.assertEqual((False, True), self.state('lone_enabled')[:2])
 
 
+class TestInstalledVersion(unittest.TestCase):
+    """The version on disk is reported as soon as it changes, for loaded plugins and for others."""
+
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.base = base.name
+        write_plugin(self.base, 'wol', '1.0.0')
+        with open(self.base + '/plugin.yaml', 'w', encoding='utf8') as f:
+            f.write(
+                'off:\n    plugin_name: WOL\n    plugin_enabled: false\n'
+                'frozen:\n    plugin_name: wol\n    plugin_version: 0.9.1\n    plugin_enabled: false\n'
+                'missing:\n    plugin_name: nowhere\n    plugin_enabled: false\n'
+            )
+        self.sh = MockSmartHome()
+        self.sh._base_dir = self.base
+        self.controller = PluginsStateController(_FakeModule(self.sh))
+        self.controller.plugins = self.plugins = self.sh.with_plugins_from(self.base + '/plugin')
+
+    def version(self, name):
+        entries = {entry['configname']: entry for entry in json.loads(self.controller.read())}
+        return entries[name]['installed_version']
+
+    def test_follows_an_update_of_a_plugin_that_is_not_loaded(self):
+        self.assertEqual('1.0.0', self.version('off'))
+        write_plugin(self.base, 'wol', '1.1.0')
+        self.assertEqual('1.1.0', self.version('off'))
+
+    def test_uses_the_files_of_the_loaded_plugin(self):
+        write_plugin(self.base, 'loaded', '2.0.0')
+        plugin: Any = unittest.mock.Mock(alive=True, _pause_item=None)
+        plugin.get_configname.return_value = 'off'
+        plugin.metadata = Metadata(self.sh, 'loaded', 'plugin')
+        self.plugins._plugins.append(plugin)
+        self.addCleanup(self.plugins._plugins.remove, plugin)
+
+        write_plugin(self.base, 'loaded', '2.0.1')
+
+        self.assertEqual('2.0.1', self.version('off'))
+        self.assertEqual('2.0.0', plugin.metadata.get_version())
+
+    def test_uses_the_files_of_a_frozen_version(self):
+        write_plugin(self.base, 'wol/_pv_0_9_1', '0.9.1')
+        self.assertEqual('0.9.1', self.version('frozen'))
+
+    def test_is_empty_for_a_missing_plugin(self):
+        self.assertEqual('', self.version('missing'))
+
+    def test_is_the_version_of_the_plugin_not_another_one_in_the_file(self):
+        filename = self.base + '/plugins/wol/plugin.yaml'
+        for content, expected in (
+            ("plugin:\n    # version: 9\n\n    type: x\n    version: '1.5'  # note\n", '1.5'),
+            ('plugin:\n    type: x\nparameters:\n    version:\n        type: str\n', ''),
+        ):
+            with self.subTest(content=content):
+                with open(filename, 'w', encoding='utf8') as f:
+                    f.write(content)
+                self.assertEqual(expected, self.version('off'))
+
+
 class TestPausedState(unittest.TestCase):
     """A plugin stopped by setting its pause item is reported as paused, one that stopped otherwise is not."""
 

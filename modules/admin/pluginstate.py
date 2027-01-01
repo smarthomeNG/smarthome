@@ -19,8 +19,10 @@
 #  along with SmartHomeNG. If not, see <http://www.gnu.org/licenses/>.
 #########################################################################
 
-"""What the admin interface tells about a loaded plugin: whether it is paused and why it should be loaded again."""
+"""What the admin interface tells about a plugin: installed version, whether it is paused, why to load it again."""
 
+import os
+import re
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -29,6 +31,57 @@ from .pullimpact import PendingReloads
 if TYPE_CHECKING:
     from lib.model.smartplugin import SmartPlugin
     from lib.plugin import Plugins
+
+
+#: version in the section ``plugin`` of a plugin.yaml
+_VERSION = re.compile(r"""^plugin:.*\n(?:[ \t#].*\n|\s*\n)*?[ \t]+version:[ \t]*['"]?([^\s'"#]+)""", re.MULTILINE)
+
+
+def file_stamp(filename: str) -> tuple[int, ...] | None:
+    """
+    Return a value that changes when a file is edited or replaced
+
+    :param filename: path of the file
+    :return: the value, None if there is no such file
+    """
+    try:
+        stat = os.stat(filename)
+    except OSError:
+        return None
+    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+class InstalledVersions:
+    """
+    Versions of the plugins on disk, cheap enough to be polled
+
+    Files are only read if they are new or changed, and searched instead of parsed: parsing the definitions of many
+    plugins takes seconds on a Raspberry Pi.
+    """
+
+    def __init__(self) -> None:
+        self._versions: dict[str, tuple[tuple[int, ...], str]] = {}
+
+    def get(self, filename: str) -> str:
+        """
+        Return the version a plugin.yaml states
+
+        :param filename: path of the plugin.yaml
+        :return: the version, empty if the file is missing or has none
+        """
+        stamp = file_stamp(filename)
+        if stamp is None:
+            self._versions.pop(filename, None)
+            return ''
+        known = self._versions.get(filename)
+        if known is None or known[0] != stamp:
+            try:
+                with open(filename, encoding='utf8', errors='replace') as f:
+                    match = _VERSION.search(f.read())
+            except OSError:
+                return ''
+            known = self._versions[filename] = (stamp, match.group(1) if match else '')
+        return known[1]
 
 
 class ReloadReason(StrEnum):

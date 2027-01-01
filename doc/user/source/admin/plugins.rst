@@ -33,7 +33,9 @@ Konfiguration zu verlieren.
 Ist neben dem Symbol ein Pfeil-Symbol zu sehen, haben sich der Code oder die Konfiguration des Plugins geändert, seit es
 geladen wurde. Ein Klick darauf startet ein laufendes Plugin mit dem aktuellen Stand neu.
 
-Außerdem zeigt die Zeile die Version eines geladenen Plugins und, falls vorhanden, einen Link zu seinem Webinterface.
+Außerdem zeigt die Zeile die Version des Plugins und, falls vorhanden, einen Link zu seinem Webinterface. Wurde ein geladenes
+Plugin aktualisiert, stehen dort die laufende und die installierte Version, z.B. ``1.7.2 → 1.7.3``. Die neue Version läuft
+nach dem Neustart des Plugins.
 
 .. note::
 
