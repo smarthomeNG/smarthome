@@ -209,7 +209,6 @@ class SystemController(RESTResource):
 
         # ShngAdmin
         response['client_ip'] = cherrypy.request.wsgi_environ.get('REMOTE_ADDR')
-        response['developer_mode'] = self.module.developer_mode
         response['websocket_host'] = self.module.websocket_host
         response['websocket_port'] = self.module.websocket_port
         response['click_dropdown_header'] = self.module.click_dropdown_header

@@ -7,6 +7,7 @@ import threading
 import unittest
 from typing import Any
 
+import lib.shyaml as shyaml
 from tests.mock.core import MockSmartHome
 
 common.register_shng_log_levels()
@@ -179,40 +180,38 @@ class TestReloadPluginReturnValues(unittest.TestCase):
 
     def test_reload_returns_false_when_load_fails_after_successful_unload(self):
         # reload_plugin() re-reads its config from disk on every call, so
-        # toggling plugin_enabled between the initial load and the reload
+        # changing class_name between the initial load and the reload
         # call is a real, on-disk config change - exactly what re-reading
         # on every reload is meant to pick up - not a mocked failure.
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
         conf_path = os.path.join(tmpdir, 'plugin_reload_dynamic')
 
-        def write_conf(enabled):
+        def write_conf(class_name):
             with open(conf_path + '.yaml', 'w') as f:
                 f.write(
-                    'gooddisable:\n'
+                    'broken:\n'
                     '    plugin_name: wol\n'
-                    '    class_name: GoodPlugin\n'
+                    f'    class_name: {class_name}\n'
                     '    class_path: tests.qa_guard_good_plugin\n'
-                    '    instance: gooddisable\n'
-                    f'    plugin_enabled: {enabled}\n'
                 )
 
         # with_plugins_from() bulk-loads every section present in conf_path
         # at construction time (same as etc/plugin.yaml at real startup) - no
         # separate load_plugin() call needed/wanted here, that would just
         # register a second, duplicate instance under the same configname.
-        write_conf(True)
+        write_conf('GoodPlugin')
         sh2 = MockSmartHome()
         plugins2 = sh2.with_plugins_from(conf_path)
-        self.assertIsNotNone(plugins2.return_plugin('gooddisable'))
+        self.assertIsNotNone(plugins2.return_plugin('broken'))
 
-        write_conf(False)
-        result = plugins2.reload_plugin('gooddisable')
+        write_conf('NoSuchPlugin')
+        result = plugins2.reload_plugin('broken')
 
         self.assertFalse(result, 'reload_plugin() must report failure when load_plugin() fails on reread config')
         self.assertIsNone(
-            plugins2.return_plugin('gooddisable'),
-            'a disabled plugin must not still be registered after a failed reload',
+            plugins2.return_plugin('broken'),
+            'a plugin that cannot be loaded must not still be registered after a failed reload',
         )
 
 
@@ -359,6 +358,37 @@ class TestReloadSubmodules(unittest.TestCase):
         self.assertTrue(self.plugins.load_plugin('submodulereload', conf))
         self.assertEqual(self._message(), 'repaired')
 
+    def _load_again(self):
+        conf = self.plugins.refresh_plugin_config().conf['submodulereload']
+        return self.plugins.load_plugin('submodulereload', conf)
+
+    def test_load_after_unload_uses_the_code_on_disk(self):
+        self._write_helper("def get_message():\n    return 'updated'\n")
+
+        self.assertTrue(self.plugins.unload_plugin('submodulereload'))
+        self.assertTrue(self._load_again())
+
+        self.assertEqual(self.plugins.return_plugin('submodulereload').get_message(), 'updated')
+
+    def test_load_after_a_failed_load_uses_the_code_on_disk(self):
+        self.assertTrue(self.plugins.unload_plugin('submodulereload'))
+        self._write_helper("raise RuntimeError('broken')\n")
+        self.assertFalse(self._load_again())
+        self._write_helper("def get_message():\n    return 'repaired'\n")
+
+        self.assertTrue(self._load_again())
+
+        self.assertEqual(self.plugins.return_plugin('submodulereload').get_message(), 'repaired')
+
+    def test_unload_keeps_the_code_while_another_instance_uses_it(self):
+        conf = self.plugins.refresh_plugin_config().conf['submodulereload']
+        self.assertTrue(self.plugins.load_plugin('sibling', {**conf, 'instance': 'sibling'}))
+        module = sys.modules[self.plugins.return_plugin('sibling').__module__]
+
+        self.assertTrue(self.plugins.unload_plugin('submodulereload'))
+
+        self.assertIs(module, sys.modules[module.__name__])
+
     def test_reload_does_not_raise_on_a_circular_import_among_submodules(self):
         # module_a.py and module_b.py (tests/fixture_reload_cycle_plugin/)
         # import from each other, so there is no order to reload them in.
@@ -447,8 +477,12 @@ class TestReloadMultiInstancePlugin(unittest.TestCase):
     """
 
     def setUp(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.configfile = os.path.join(tmpdir.name, 'plugin')
+        shutil.copy(common.BASE + '/tests/resources/plugin_reload.yaml', self.configfile + '.yaml')
         self.sh = MockSmartHome()
-        self.plugins = self.sh.with_plugins_from(common.BASE + '/tests/resources/plugin_reload')
+        self.plugins = self.sh.with_plugins_from(self.configfile)
 
     def test_reload_replaces_every_instance_of_the_plugin(self):
         old_a = self.plugins.return_plugin('multia')
@@ -473,6 +507,33 @@ class TestReloadMultiInstancePlugin(unittest.TestCase):
         self.plugins.get_pluginthread('multia').join(timeout=2)
         self.assertTrue(self.plugins.return_plugin('multia').alive)
         self.assertFalse(self.plugins.return_plugin('multib').alive)
+
+    def _disable(self, name):
+        """Switch a section off in the plugin configuration, leaving the loaded plugins alone."""
+        conf = shyaml.yaml_load_roundtrip(self.configfile)
+        assert conf is not None
+        conf[name]['plugin_enabled'] = False
+        shyaml.yaml_save_roundtrip(self.configfile, conf, False)
+
+    def test_reload_keeps_disabled_instances_that_are_loaded(self):
+        for name in ('multia', 'multib'):
+            with self.subTest(reloaded=name):
+                self._disable('multia')
+                old = self.plugins.return_plugin('multia')
+
+                self.assertTrue(self.plugins.reload_plugin(name))
+
+                self.assertIsNotNone(self.plugins.return_plugin('multia'))
+                self.assertIsNot(self.plugins.return_plugin('multia'), old)
+                self.assertEqual('multia', self.plugins.return_plugin('multia').get_instance_name())
+
+    def test_reload_does_not_load_instances_that_were_not_loaded(self):
+        self.assertTrue(self.plugins.unload_plugin('multia'))
+        self._disable('multia')
+
+        self.assertTrue(self.plugins.reload_plugin('multib'))
+
+        self.assertIsNone(self.plugins.return_plugin('multia'))
 
     def test_reload_restores_unloaded_instances_when_a_later_unload_fails(self):
         # reverse unload order: failingsibling goes first (succeeds), failingstop fails while running

@@ -99,6 +99,7 @@ A request to an endpoint that needs authentication without a valid JWT gets HTTP
 - `GET /api/plugins/installed/` — full metadata for every plugin in the `plugins/` directory.
 - `GET /api/plugins/config/` — configuration of all currently configured plugins.
 - `GET /api/plugins/info/` — plugin metadata for the plugin-list page.
+- `GET /api/plugins/state/` — enabled/loaded/running/paused per section of `etc/plugin.yaml`, the last failed load or start (`failure`) and what changed since the plugin was loaded (`reload_reasons`); parses no metadata, so it can be polled.
 - `GET /api/plugins/logicparams/` — plugin-contributed logic-parameter metadata.
 - `GET /api/plugins/api/` — plugin API metadata.
 
@@ -107,7 +108,7 @@ A request to an endpoint that needs authentication without a valid JWT gets HTTP
 - `PUT /api/plugin/{pluginSection}/` — update one plugin's config section.
 - `POST /api/plugin/{pluginSection}/` — add a new plugin config section.
 - `DELETE /api/plugin/{pluginSection}/` — delete a plugin config section.
-- `PUT /api/plugin/{pluginConfigName}?action={start|stop|load|unload|reload}[&filename=]` — lifecycle/state control.
+- `PUT /api/plugin/{pluginConfigName}?action={start|stop|restart|load|unload|reload|enable|disable}[&filename=]` — lifecycle/state control. `enable`/`disable` switch the section in `etc/plugin.yaml` for the next start. `start`/`restart` load the plugin again if its code or settings changed; changed code is reloaded for all instances.
 
 ### LOGICS API — logic list, detail, lifecycle, groups, parameters
 
@@ -173,7 +174,7 @@ of that type, or read/write one with `?filename=`), plus the special cases `logg
 ### SERVER API — bootstrap info, status, restart, PyPI check
 
 - `GET /api/server/` — basic info (`default_language`, `client_ip`, `login_required`, `websocket_host`, `websocket_port`). *No auth required* even though it's flagged `authentication_needed` in code — exempted via `public_root` for exactly this bare path. Also (ab)used as a lightweight reachability heartbeat by shngadmin.
-- `GET /api/server/info` — extended info: timezone, core/plugins git branch, `developer_mode`, `dark_mode` default, `resource_graph_period`, `restart_stops_only`, and more.
+- `GET /api/server/info` — extended info: timezone, core/plugins git branch, `dark_mode` default, `resource_graph_period`, `restart_stops_only`, and more.
 - `GET /api/server/status/` — shng core running/stopped status.
 - `PUT /api/server/restart/` — restart shng core.
 - `GET /api/server/pypi` — PyPI package/version check data.

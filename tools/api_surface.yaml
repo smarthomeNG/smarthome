@@ -57,6 +57,9 @@ internal_members:
     - lib/plugin:Plugins.unload_plugin
     - lib/plugin:Plugins.reload_plugin
     - lib/plugin:Plugins.start_plugin
+    - lib/plugin:Plugins.run_plugin
+    - lib/plugin:Plugins.get_failure
+    - lib/plugin:Plugins.changed_settings
     - lib/plugin:Plugins.refresh_plugin_config
     - lib/log:Logs.configure_*
     - lib/log:Logs.*_logging_config*

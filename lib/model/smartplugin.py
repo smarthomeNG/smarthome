@@ -284,7 +284,13 @@ class SmartPlugin(SmartObject, Utils):
         if paused and self.alive:
             self.stop()
         elif not paused and not self.alive:
-            self.run()
+            from lib.plugin import Plugins
+
+            plugins = Plugins.get_instance()
+            if plugins is None:
+                self.run()
+            else:
+                plugins.run_plugin(self)
 
     def parse_item(self, item) -> Any:
         """

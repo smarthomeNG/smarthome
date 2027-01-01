@@ -195,9 +195,11 @@ class TestUnreadAttributesReport(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
         self.addCleanup(_reset)
 
-    def load(self, one='', two=''):
-        """Load the sections ``one`` and ``two`` of the plugin wol with additional lines."""
-        text = f'one:\n    plugin_name: wol\n{one}two:\n    plugin_name: wol\n{two}'
+    def load(self, one='', two: str | None = ''):
+        """Load the sections ``one`` and ``two`` (unless it is None) of the plugin wol with additional lines."""
+        text = f'one:\n    plugin_name: wol\n{one}'
+        if two is not None:
+            text += f'two:\n    plugin_name: wol\n{two}'
         with open(os.path.join(self.tmpdir.name, 'plugin.yaml'), 'w', encoding='utf8') as f:
             f.write(text)
         self.sh.with_plugins_from(os.path.join(self.tmpdir.name, 'plugin'))
@@ -218,6 +220,12 @@ class TestUnreadAttributesReport(unittest.TestCase):
         self.assertEqual(1, len(messages))
         for part in ("'wol'", 'one, two', 'room.lamp (wol_mac)', 'room.fan (wol_mac)', 'default_instance: true'):
             self.assertIn(part, messages[0])
+
+    def test_a_disabled_section_is_reported_like_an_enabled_one(self):
+        self.load(two='    plugin_enabled: false\n')
+        messages = self.create({'wol_mac': self.MAC})
+        self.assertEqual(1, len(messages))
+        self.assertIn('one, two', messages[0])
 
     def test_items_of_the_core_are_listed_last(self):
         self.load()
@@ -247,7 +255,7 @@ class TestUnreadAttributesReport(unittest.TestCase):
         self.assertEqual([], self.create({'wol_mac@one': self.MAC, 'wol_mac': self.MAC}))
 
     def test_reload_after_a_second_section_was_added_reports_the_items(self):
-        self.load(two='    plugin_enabled: false\n')
+        self.load(two=None)
         self.assertEqual([], self.create({'wol_mac': self.MAC}))
         with open(os.path.join(self.tmpdir.name, 'plugin.yaml'), 'w', encoding='utf8') as f:
             f.write('one:\n    plugin_name: wol\ntwo:\n    plugin_name: wol\n')

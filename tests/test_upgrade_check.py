@@ -139,7 +139,20 @@ class TestInstances(InstallationTestCase):
 
         self.assertEqual("a:\n    knx_dpt: '5'\n", self.read('etc/items/a.yaml'))
 
-    def test_disabled_sections_are_not_counted(self):
+    def test_lone_enabled_section_next_to_a_disabled_one_gets_default(self):
+        self.write(
+            'etc/plugin.yaml',
+            'fritzbox_1:\n    plugin_name: avm\nfritzbox_2:\n    plugin_name: avm\n    plugin_enabled: false\n',
+        )
+
+        self.assertEqual(1, len(self.run_check('instances', fix=True)))
+
+        sections = YAML(typ='safe').load(self.read('etc/plugin.yaml'))
+        self.assertEqual('default', sections['fritzbox_1']['instance'])
+        self.assertNotIn('instance', sections['fritzbox_2'])
+        self.assertEqual([], self.run_check('instances'))
+
+    def test_attributes_of_disabled_sections_are_left_alone(self):
         self.write(
             'etc/plugin.yaml',
             """
@@ -179,10 +192,11 @@ class TestInstances(InstallationTestCase):
     def test_instance_name_with_the_default_switch_off_or_next_to_a_disabled_default_section(self):
         off, marked = {'default_instance': False}, {'default_instance': True}
         name = tool.InstancesChecker.new_instance
-        self.assertEqual('a', name('a', off, [off, {}], [off, {}]))
-        self.assertEqual('', name('a', off, [off], [off]))
-        self.assertEqual('a', name('a', {}, [{}], [{}, marked]))
-        self.assertEqual('', name('a', marked, [marked, {}], [marked, {}]))
+        self.assertEqual('a', name('a', off, [off, {}]))
+        self.assertEqual('', name('a', off, [off]))
+        self.assertEqual('a', name('a', {}, [{}, marked]))
+        self.assertEqual('a', name('a', {}, [{}, {'plugin_enabled': False}]))
+        self.assertEqual('', name('a', marked, [marked, {}]))
 
     def test_two_sections_with_the_same_instance_cannot_be_fixed(self):
         self.write(

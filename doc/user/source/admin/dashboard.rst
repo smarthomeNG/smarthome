@@ -13,7 +13,9 @@ auf einen Blick zusammen:
 
 * **Systemstatus**: Hostname, Betriebssystem, SmartHomeNG Version und Laufzeit, Python Version, sowie die Anzahl
   der Items und Logiken
-* **Gestoppte Plugins**: Plugins, die nicht laufen, z.B. weil sie beim Start einen Fehler hatten
+* **Nicht laufende Plugins**: Plugins mit Autostart, die nicht laufen, weil sie gestoppt sind, entladen wurden oder nicht
+  geladen oder gestartet werden konnten. Die Symbole sind dieselben wie in der :doc:`Liste der Plugins <plugins>`. Über ihr
+  ``pause_item`` angehaltene Plugins werden nicht aufgeführt
 * **Aktuelle Warnungen und Fehler**: die neuesten Log-Einträge mit dem Level WARNING oder höher
 * **Überfällige Scheduler**: Scheduler, deren geplante Ausführung überfällig ist
 * **Datenbank**: Falls das database Plugin konfiguriert ist, Treiber, Datenbankname, Host, Status der

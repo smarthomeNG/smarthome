@@ -84,6 +84,7 @@ Deprecated since 2.1. Remove these together in 3.0:
 - `legacy_instances: true`: the parameter in `modules/core/module.yaml`, the branches in `Plugins._get_instancename()`
   and `lib/item/_internal/_instance.py`, `SmartPlugin.__get_legacy_iattr_conf()`, `_find_legacy_instance_collision()` in `modules/admin/api_plugin.py`.
   `instance: default` in `etc/plugin.yaml` stays
+- `developer_mode`: the parameter in `modules/admin/module.yaml`, without effect since 2.1
 - section names in `etc/plugin.yaml` that differ in upper/lower case only: `Plugins._index_sections()` logs an error,
   3.0 rejects them
 - the logic group migrations: the takeover from `etc/admin.yaml` in `Logics._load_groups()` and the handling of

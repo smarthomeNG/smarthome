@@ -9,28 +9,27 @@ from tests.mock.core import MockSmartHome
 common.register_shng_log_levels()
 
 
-class TestInstanceCountIgnoresDisabledSections(unittest.TestCase):
+class TestInstanceCountIncludesDisabledSections(unittest.TestCase):
     """
-    A plugin section with ``plugin_enabled: false`` is never loaded, so it must not
-    count as a second use of its plugin_name: a lone enabled section next to a
-    disabled one keeps the single-instance default (empty instance name).
+    Switching a section off with ``plugin_enabled: false`` does not change the instance names of the
+    other sections of the plugin: a disabled section counts like an enabled one.
     """
 
     def setUp(self):
         self.sh = MockSmartHome()
         self.plugins = self.sh.with_plugins_from(common.BASE + '/tests/resources/plugin_disabled_sections')
 
-    def test_lone_enabled_section_gets_default_instance(self):
+    def test_enabled_section_next_to_a_disabled_one_is_named(self):
         thread = self.plugins.get_pluginthread('lone_enabled')
         self.assertIsNotNone(thread)
-        self.assertEqual(thread.plugin.get_instance_name(), '')
+        self.assertEqual(thread.plugin.get_instance_name(), 'lone_enabled')
 
     def test_disabled_section_is_not_loaded(self):
         self.assertIsNone(self.plugins.get_pluginthread('lone_disabled'))
 
     def test_items_of_the_disabled_section_are_not_taken_over_by_the_loaded_one(self):
         plugin = self.plugins.return_plugin('lone_enabled')
-        self.assertTrue(plugin.has_iattr({'wol_mac': 1}, 'wol_mac'))
+        self.assertFalse(plugin.has_iattr({'wol_mac': 1}, 'wol_mac'))
         self.assertTrue(plugin.has_iattr({'wol_mac': 1, 'instance': ['lone_enabled']}, 'wol_mac'))
         self.assertFalse(plugin.has_iattr({'wol_mac': 1, 'instance': ['lone_disabled']}, 'wol_mac'))
 
@@ -79,7 +78,8 @@ class TestRefreshPluginConfig(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmpdir)
-        shutil.copy(common.BASE + '/tests/resources/plugin_disabled_sections.yaml', self.tmpdir + '/plugin.yaml')
+        with open(self.tmpdir + '/plugin.yaml', 'w', encoding='utf8') as f:
+            f.write(SECOND_SECTION.replace('second', 'lone_enabled').replace('    instance: lone_enabled\n', ''))
         self.sh = MockSmartHome()
         self.plugins = self.sh.with_plugins_from(self.tmpdir + '/plugin')
 

@@ -59,8 +59,10 @@ mehrfach eingebundenen Plugins kann sich dadurch die Zuordnung ändern (nicht mi
 * Abschnitte, deren ``plugin_name`` sich nur in der Groß- und Kleinschreibung unterscheidet, zählen als Instanzen desselben
   Plugins und erhalten den Namen ihres Abschnitts. Bisher wurden beide zur Standard-Instanz.
 * ``default_instance: false`` legt einen Abschnitt nicht mehr als Standard-Instanz fest.
-* Ist die festgelegte Standard-Instanz mit ``plugin_enabled: false`` abgeschaltet, wird ein einzelner verbliebener
-  Abschnitt nicht mehr zur Standard-Instanz. Soll er es werden, muss er ``default_instance: true`` erhalten.
+* Mit ``plugin_enabled: false`` abgeschaltete Abschnitte zählen bei der Benennung der Instanzen mit. Ein einzelner aktiver
+  Abschnitt neben einem abgeschalteten ist deshalb nicht mehr von selbst die Standard-Instanz. Soll er Attribute ohne
+  ``@`` weiterhin nutzen, muss er ``default_instance: true`` erhalten. ``tools/upgrade_check.py --fix`` trägt das für
+  Abschnitte ohne ``instance`` ein, eine Warnung im Log nennt die betroffenen Items.
 * Hat ein Plugin mehrere Abschnitte, aber keine Standard-Instanz, nennt eine Warnung die Items, deren Attribute ohne ``@``
   keine Instanz nutzt.
 * ``tools/upgrade_check.py`` meldet Items, deren ``instance`` keinen Abschnitt nennt, und berücksichtigt abgeschaltete
@@ -120,6 +122,17 @@ der ``etc/plugin.yaml`` müssen entfernt werden:
       keep their own login
     * the list of web interfaces at ``/plugins`` asks for the login. The same list at ``/plugin/plugins`` has been removed
     * file names in API requests can no longer lead outside the directories for cache, logics and items
+    * the parameter ``developer_mode`` has no effect any more and will be removed with release 3.0. The admin interface
+      always shows the buttons to load, reload and unload a plugin and all columns of the schedulers
+    * the list of plugins and the plugin configuration are one page. A symbol shows what a plugin does, the switch
+      Autostart whether it starts with SmartHomeNG, which was set in the dialog with its parameters before
+    * plugins that could not be loaded or started are shown with the reason
+    * starting a plugin uses its current code and settings. Plugins whose code or settings changed since they were loaded
+      are marked and can be restarted with one click
+    * loading a disabled plugin no longer enables it, it is loaded until the next start only. Reloading a plugin keeps
+      instances that have been disabled since they were loaded
+    * the dashboard lists all enabled plugins that do not run, including those that could not be loaded. Plugins
+      paused with their ``pause_item`` are left out
     * deleting a logger removes all of its handlers, the thread list shows the correct number of thread pool threads
 
   * modules.websocket:
@@ -172,6 +185,7 @@ der ``etc/plugin.yaml`` müssen entfernt werden:
   * lib.plugin:
 
     * a plugin that fails to load leaves no scheduler jobs or item bindings behind
+    * loading a plugin uses the code on disk if no instance of it is loaded, not the code it had when it was unloaded
     * plugins with startorder early or late that were loaded at runtime are stopped at shutdown
 
   * lib.model.smartplugin: stopping an asyncio plugin directly after its start no longer hangs

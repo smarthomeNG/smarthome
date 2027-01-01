@@ -36,6 +36,7 @@ from lib.metadata import Metadata
 from lib.constants import YAML_FILE, DIR_PLUGINS
 
 from .api_plugin import ensure_plugin_yaml_backup
+from .pluginstate import is_paused, reload_reasons, running_values
 from .rest import ApiDoc, RESTResource
 
 
@@ -225,6 +226,8 @@ class PluginsConfigController(RESTResource):
             if plg == '?':
                 plg = _conf[confplg].get('class_path', '?')
             plginstance = self.plugins.return_plugin(confplg)
+            in_use = running_values(self.plugins, confplg, _conf[confplg])
+            _conf[confplg]['_running_values'] = in_use
             _conf[confplg]['_loaded'] = plginstance is not None
             _conf[confplg]['_reload_pending'] = confplg in self.module.pending_plugin_reloads
             if plginstance is not None:
@@ -259,10 +262,73 @@ class PluginsConfigController(RESTResource):
     read.authentication_needed = True
     read.api_doc = [
         ApiDoc(
-            summary='Configuration of all currently configured plugins; `_reload_pending` marks loaded plugins whose files a pull updated or whose plugin.yaml changed on disk',
+            summary='Configuration of all currently configured plugins; `_reload_pending` marks loaded plugins whose files a pull updated or whose plugin.yaml changed on disk, `_running_values` has the parameters a loaded plugin uses with another value (null if the value is hidden)',
             method='get',
             path='/plugins/config/',
             tags=['plugins'],
+        )
+    ]
+
+
+class PluginsStateController(RESTResource):
+    """Wanted and actual state of every plugin, cheap enough to be polled: no metadata is parsed"""
+
+    def __init__(self, module):
+        self._sh = module._sh
+        self.module = module
+        self.plugins = Plugins.get_instance()
+
+    def read(self, id=None):
+        """
+        GET /api/plugins/state: the state of all sections of etc/plugin.yaml, and of loaded plugins whose section was removed
+
+        :return: JSON list of objects with ``configname``, ``pluginname``, ``enabled`` (loaded at the next start),
+            ``loaded``, ``running``, ``paused`` (somebody set its pause item), ``failure`` (why the last load or start
+            failed: ``phase``, ``reason`` and ``time``, or null) and ``reload_reasons`` (see :func:`reload_reasons`)
+        """
+        plugins = self.plugins or Plugins.get_instance()
+        if plugins is None:
+            return json.dumps([])
+
+        config_filename = plugins._get_plugin_conf_filename()
+        conf = lib.config.parse_basename(os.path.splitext(config_filename)[0], configtype='plugin')
+        sections = {name: section for name, section in conf.items() if isinstance(section, dict)}
+        loaded = {plugin.get_configname(): plugin for plugin in plugins.return_plugins()}
+
+        states = []
+        for name in sections | loaded:
+            section = sections.get(name)
+            plugin = loaded.get(name)
+            if section is not None:
+                pluginname = Plugins._section_plugin_name(section)
+            else:
+                known = plugins.find_section(name)
+                pluginname = known.plugin if known else loaded[name].get_shortname()
+            running = plugin is not None and bool(getattr(plugin, 'alive', True))
+            failure = plugins.get_failure(name)
+            states.append(
+                {
+                    'configname': name,
+                    'pluginname': pluginname,
+                    'enabled': section is not None and Plugins._is_section_enabled(section),
+                    'loaded': plugin is not None,
+                    'running': running,
+                    'paused': plugin is not None and is_paused(plugin),
+                    'failure': failure and failure._asdict(),
+                    'reload_reasons': reload_reasons(plugins, self.module.pending_plugin_reloads, name, section),
+                }
+            )
+        return json.dumps(states)
+
+    read.expose_resource = True
+    read.authentication_needed = True
+    read.api_doc = [
+        ApiDoc(
+            summary='Wanted and actual state of all plugins: enabled in etc/plugin.yaml, loaded, running, paused by the pause item, last failure, reasons to load it again',
+            method='get',
+            path='/plugins/state/',
+            tags=['plugins'],
+            response_example='[{"configname": "knx", "pluginname": "knx", "enabled": true, "loaded": true, "running": true, "paused": false, "failure": null, "reload_reasons": ["config"]}]',
         )
     ]
 

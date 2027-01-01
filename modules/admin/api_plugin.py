@@ -34,6 +34,7 @@ from lib.metadata import Metadata
 from lib.model.smartplugin import SmartPlugin
 from lib.constants import KEY_INSTANCE, YAML_FILE, DIR_PLUGINS
 
+from .pluginstate import ReloadReason, is_paused, reload_reasons
 from .rest import ApiDoc, ApiParam, RESTResource
 
 
@@ -237,77 +238,184 @@ class PluginController(RESTResource):
         )
     ]
 
-    def handle_plugin_action(self, id, action):
+    def _loader(self) -> Plugins:
+        """
+        Return the plugin loader, which may not have existed yet when this controller was created
 
+        :return: the plugin loader
+        """
         if self.plugins is None:
             self.plugins = Plugins.get_instance()
-        plugin = self.plugins.return_plugin(id)
-        if plugin is None:
-            response = {'result': 'error', 'description': "No running plugin instance found for '{}'".format(id)}
-            return response
+        assert self.plugins is not None
+        return self.plugins
 
-        response = {}
-        if action == 'start':
-            self.logger.info("PluginController.handle_plugin_action(): Starting plugin '{}'".format(id))
-            plugin.run()
-            response = {'result': 'ok'}
-
-        elif action == 'stop':
-            self.logger.info("PluginController.handle_plugin_action(): Stopping plugin '{}'".format(id))
-            plugin.stop()
-            response = {'result': 'ok'}
-
-        return response
-
-    def _activate_disabled_section(self, id):
+    def handle_plugin_action(self, id: str, action: str) -> dict:
         """
-        Remove ``plugin_enabled: false`` from section ``id`` of etc/plugin.yaml
+        Start, stop or restart the loaded plugin of section ``id``
+
+        Starting and restarting use the plugin's current code and settings: if they changed since it was loaded, it is
+        loaded again. Changed code is reloaded for all instances of the plugin, which restarts the running ones.
 
         :param id: section name in etc/plugin.yaml
-        :return: True if the section was disabled and has been enabled, False if nothing changed
+        :param action: 'start', 'stop' or 'restart'
+        :return: response of the request
+        """
+        plugins = self._loader()
+        plugin = plugins.return_plugin(id)
+        if plugin is None:
+            return {'result': 'error', 'description': "No running plugin instance found for '{}'".format(id)}
+
+        self.logger.info(f"PluginController.handle_plugin_action(): {action} plugin '{id}'")
+        if action == 'stop':
+            plugin.stop()
+            return {'result': 'ok'}
+
+        failed = plugins.get_failure(id) is not None
+        if action == 'start' and plugin.alive and not failed and not is_paused(plugin):
+            return {'result': 'ok'}
+        response = self._renew_plugin(id, always=action == 'restart' or (plugin.alive and failed))
+        if response['result'] != 'ok':
+            return response
+        return self._run_plugin(id) or response
+
+    def _renew_plugin(self, id: str, always: bool) -> dict:
+        """
+        Load a loaded plugin again if its code or settings changed
+
+        :param id: section name in etc/plugin.yaml
+        :param always: load it again even if nothing changed
+        :return: response of the request
+        """
+        plugins = self._loader()
+        section = plugins.refresh_plugin_config().conf.get(id)
+        reasons = reload_reasons(plugins, self.module.pending_plugin_reloads, id, section)
+        if ReloadReason.CODE in reasons:
+            return self.handle_plugin_lifecycle(id, 'reload')
+        if section is None or not (reasons or always):
+            return {'result': 'ok'}
+        response = self.handle_plugin_lifecycle(id, 'unload')
+        return self._load_plugin(id) if response['result'] == 'ok' else response
+
+    def _run_plugin(self, id: str) -> dict | None:
+        """
+        Run a loaded plugin, a paused one by resetting its pause item
+
+        :param id: section name in etc/plugin.yaml
+        :return: response of the request if running failed, otherwise None
+        """
+        plugins = self._loader()
+        plugin = plugins.return_plugin(id)
+        thread = plugins.get_pluginthread(id)
+        if plugin is None or thread is None:
+            return {'result': 'error', 'description': f"Plugin '{id}' is not loaded"}
+        known_failure = plugins.get_failure(id)
+        if plugin._pause_item is not None and plugin._pause_item():
+            plugin._pause_item(False, 'admin')
+        elif thread.ident is None:
+            plugins.start_plugin(id)
+        elif not plugin.alive:
+            try:
+                plugins.run_plugin(plugin)
+            except Exception as e:
+                self.logger.exception(f"Plugin '{id}' exception in run() method: {e}")
+        failure = plugins.get_failure(id)
+        if failure is None or failure is known_failure:
+            return None
+        return {'result': 'error', 'description': failure.reason}
+
+    def _load_plugin(self, id: str) -> dict:
+        """
+        Load the plugin of section ``id`` without starting it
+
+        :param id: section name in etc/plugin.yaml
+        :return: response of the request
+        """
+        plugins = self._loader()
+        refreshed = plugins.refresh_plugin_config()
+        plg_conf = refreshed.conf.get(id)
+        if plg_conf is None:
+            return {'result': 'error', 'description': "No configuration section '{}' found".format(id)}
+        if not plugins.load_plugin(id, plg_conf, even_if_disabled=True):
+            failure = plugins.get_failure(id)
+            reason = failure.reason if failure else ''
+            return {'result': 'error', 'description': reason or "load_plugin('{}') returned False".format(id)}
+        pending = self.module.pending_plugin_reloads
+        if any(configname in pending for configname in self._instances(id)):
+            pending.add([id])
+        response: dict[str, str | list[str]] = {'result': 'ok'}
+        if refreshed.notices:
+            response['warnings'] = refreshed.notices
+        return response
+
+    def _instances(self, id: str) -> list[str]:
+        """
+        List the loaded instances sharing their code with a plugin
+
+        :param id: section name of a loaded plugin
+        :return: section names, including ``id``
+        """
+        plugins = self._loader()
+        module = type(plugins.return_plugin(id)).__module__
+        return [plugin.get_configname() for plugin in plugins.return_plugins() if plugin.__module__ == module]
+
+    def _set_section_enabled(self, id: str, enabled: bool) -> bool | None:
+        """
+        Switch section ``id`` of etc/plugin.yaml on or off for the next start
+
+        Loaded plugins are not touched. A section already in the requested state is not rewritten.
+
+        :param id: section name in etc/plugin.yaml
+        :param enabled: False writes ``plugin_enabled: false``, True removes the entry
+        :return: True if the section was changed, False if it already was in that state, None if it does not exist
         """
         config_filename = self.get_config_filename()
         ensure_plugin_yaml_backup(config_filename, self.logger)
-        plugin_conf = shyaml.yaml_load_roundtrip(config_filename)
+        plugin_conf = shyaml.yaml_load_roundtrip(config_filename, raise_on_error=True)
         sect = plugin_conf.get(id)
-        if sect is None or Plugins._is_section_enabled(sect):
+        if sect is None:
+            return None
+        if Plugins._is_section_enabled(sect) == enabled:
             return False
-        del sect['plugin_enabled']
+        if enabled:
+            del sect['plugin_enabled']
+        else:
+            sect['plugin_enabled'] = False
         shyaml.yaml_save_roundtrip(config_filename, plugin_conf, False)
-        self.logger.info("PluginController: Enabled plugin section '{}' to load it".format(id))
+        self.logger.info(f"PluginController: {'Enabled' if enabled else 'Disabled'} plugin section '{id}'")
         return True
+
+    def handle_plugin_switch(self, id: str, action: str) -> dict:
+        """
+        Enable or disable section ``id`` for the next start
+
+        :param id: section name in etc/plugin.yaml
+        :param action: 'enable' or 'disable'
+        :return: response of the request
+        """
+        if self._set_section_enabled(id, action == 'enable') is None:
+            return {'result': 'error', 'description': f"Configuration section '{id}' does not exist"}
+        return {'result': 'ok'}
 
     def handle_plugin_lifecycle(self, id, action):
         """
         Load, unload or reload the plugin of section ``id``
 
-        'load' enables a section that is switched off with ``plugin_enabled: false`` first; the section stays
-        enabled if loading then fails.
+        None of them changes etc/plugin.yaml: a disabled section can be loaded, but is not loaded at the next start.
         """
-        if self.plugins is None:
-            self.plugins = Plugins.get_instance()
+        plugins = self._loader()
 
         if action == 'load':
-            if self.plugins.return_plugin(id):
+            if plugins.return_plugin(id):
                 return {'result': 'error', 'description': "Plugin '{}' is already loaded".format(id)}
-            self._activate_disabled_section(id)
-            refreshed = self.plugins.refresh_plugin_config()
-            plg_conf = refreshed.conf.get(id)
-            if plg_conf is None:
-                return {'result': 'error', 'description': "No configuration section '{}' found".format(id)}
-            result = self.plugins.load_plugin(id, plg_conf)
-            if result:
-                self.plugins.start_plugin(id)
-                response = {'result': 'ok'}
-                if refreshed.notices:
-                    response['warnings'] = refreshed.notices
-                return response
-            return {'result': 'error', 'description': "load_plugin('{}') returned False".format(id)}
+            response = self._load_plugin(id)
+            if response['result'] == 'ok':
+                plugins.start_plugin(id)
+            return response
 
         elif action == 'unload':
-            if self.plugins.return_plugin(id) is None:
+            if plugins.return_plugin(id) is None:
                 return {'result': 'error', 'description': "Plugin '{}' is not loaded".format(id)}
-            result = self.plugins.unload_plugin(id)
+            result = plugins.unload_plugin(id)
             if result:
                 self.module.pending_plugin_reloads.discard(id)
             return (
@@ -317,14 +425,10 @@ class PluginController(RESTResource):
             )
 
         elif action == 'reload':
-            if self.plugins.return_plugin(id) is None:
+            if plugins.return_plugin(id) is None:
                 return {'result': 'error', 'description': "Plugin '{}' is not loaded".format(id)}
-            instances = [
-                plugin.get_configname()
-                for plugin in self.plugins.return_plugins()
-                if plugin.__module__ == self.plugins.return_plugin(id).__module__
-            ]
-            result = self.plugins.reload_plugin(id)
+            instances = self._instances(id)
+            result = plugins.reload_plugin(id)
             if result:
                 for configname in instances:
                     self.module.pending_plugin_reloads.discard(configname)
@@ -356,15 +460,20 @@ class PluginController(RESTResource):
             if sect is None:
                 response = {'result': 'error', 'description': "Configuration section '{}' does not exist".format(id)}
             else:
-                if params.get('config', {}).get('plugin_enabled', None):
-                    del params['config']['plugin_enabled']
-                plugin_conf[id] = section_to_save(params.get('config', {}))
+                config = {'plugin_enabled': sect.get('plugin_enabled'), **section_to_save(params.get('config', {}))}
+                if Plugins._is_section_enabled(config):
+                    del config['plugin_enabled']
+                else:
+                    config['plugin_enabled'] = False
+                plugin_conf[id] = config
                 shyaml.yaml_save_roundtrip(config_filename, plugin_conf, False)
                 response = {'result': 'ok'}
-        elif action in ['start', 'stop']:
+        elif action in ['start', 'stop', 'restart']:
             response = self.handle_plugin_action(id, action)
         elif action in ['load', 'unload', 'reload']:
             response = self.handle_plugin_lifecycle(id, action)
+        elif action in ['enable', 'disable']:
+            response = self.handle_plugin_switch(id, action)
         else:
             response = {'result': 'error', 'description': "Plugin '{}': unknown action '{}'".format(id, action)}
             self.logger.warning('PluginController.update(): ' + response['description'])
@@ -382,7 +491,7 @@ class PluginController(RESTResource):
             tags=['plugin'],
             params=[ApiParam(name='pluginSection', location='path', required=True)],
             request_body='application/json',
-            description='Full plugin config object.',
+            description='Full plugin config object. Without "plugin_enabled" the section stays enabled or disabled as it is.',
             response_example='{"result": "ok"}',
         ),
         ApiDoc(
@@ -392,11 +501,17 @@ class PluginController(RESTResource):
             tags=['plugin'],
             params=[
                 ApiParam(name='pluginConfigName', location='path', required=True),
-                ApiParam(name='action', required=True, enum=['start', 'stop', 'load', 'unload', 'reload']),
+                ApiParam(
+                    name='action',
+                    required=True,
+                    enum=['start', 'stop', 'restart', 'load', 'unload', 'reload', 'enable', 'disable'],
+                ),
                 ApiParam(name='filename'),
             ],
             description='A successful load may add "warnings" (list of strings) to the response, to be shown to the user. '
-            'Action load removes "plugin_enabled: false" from the section in etc/plugin.yaml before loading.',
+            'Actions enable and disable change "plugin_enabled" in etc/plugin.yaml, which takes effect at the next start. '
+            'The other actions do not change the file; load also works for a disabled section. Actions start and restart '
+            'load the plugin again if its code or settings changed; changed code is reloaded for all its instances.',
             response_example='{"result": "ok", "warnings": ["..."]}',
         ),
     ]

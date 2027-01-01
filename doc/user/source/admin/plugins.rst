@@ -8,22 +8,32 @@ Plugins
 #######
 
 
-===========================
-Liste der geladenen Plugins
-===========================
+Die Seite **Plugins** zeigt alle Plugins, die in ``etc/plugin.yaml`` konfiguriert sind, mit einer Zeile pro
+Konfiguration (Instanz). Ein geladenes Plugin, dessen Konfiguration inzwischen gelöscht wurde, wird ebenfalls
+aufgeführt. Der Zustand der Plugins wird alle 15 Sekunden aktualisiert. Die Liste ist nach dem Namen der Plugins sortiert; ein vorangestelltes ``priv_`` zählt dabei nicht.
 
-Unter **Plugins** wird eine Liste der geladenen Plugins mit einer Reihe von Informationen zu den Plugins angezeigt.
-Rechts in der jeweiligen Zeile sind Icons über die (falls vorhanden)
 
-- das Web Interface des Plugins gestartet werden kann,
-- die Konfigurations-Dokumentation zu dem Plugin aufgerufen werden kann,
-- die weitergehende Anwender-Dokumentation des Plugins aufgerufen werden kann,
-- der Support Thread zu dem Plugin im SmartHomeNG Forum aufgerufen werden kann,
-- eine Übersicht über relevante Blog Artikel angezeigt werden kann
+=================
+Liste der Plugins
+=================
 
-.. image:: assets/plugins.jpg
-   :class: screenshot
+Das Symbol links in der Zeile zeigt, was das Plugin gerade tut:
 
+- **grüner Punkt**: Das Plugin läuft.
+- **Pause-Zeichen**: Das Plugin ist über sein ``pause_item`` angehalten.
+- **rotes Quadrat**: Das Plugin ist geladen, aber gestoppt.
+- **rotes Dreieck mit Ausrufezeichen**: Das Plugin konnte nicht geladen oder nicht gestartet werden. Die Ursache steht
+  im Tooltip und im Dialog des Plugins.
+- **grauer Ring**, Zeile schraffiert: Das Plugin ist nicht geladen.
+
+Der Schalter **Autostart** legt fest, ob das Plugin beim nächsten Start von SmartHomeNG geladen und gestartet wird. Am
+aktuellen Zustand des Plugins ändert er nichts. So kann ein Plugin außer Betrieb genommen werden, ohne seine
+Konfiguration zu verlieren.
+
+Ist neben dem Symbol ein Pfeil-Symbol zu sehen, haben sich der Code oder die Konfiguration des Plugins geändert, seit es
+geladen wurde. Ein Klick darauf startet ein laufendes Plugin mit dem aktuellen Stand neu.
+
+Außerdem zeigt die Zeile die Version eines geladenen Plugins und, falls vorhanden, einen Link zu seinem Webinterface.
 
 .. note::
 
@@ -34,9 +44,26 @@ Rechts in der jeweiligen Zeile sind Icons über die (falls vorhanden)
 
 .. index:: Plugins; Aktionen
 .. index:: Admin GUI; Plugin Aktionen
+.. index:: Plugins; Laden, Entladen, Neu laden
+.. index:: Admin GUI; Plugin laden
 
-Rechts in jeder Zeile findet sich außerdem eine Spalte mit Aktions-Buttons, über die ein bereits geladenes Plugin
-gestoppt und wieder gestartet werden kann.
+Plugins starten und stoppen
+===========================
+
+Rechts in jeder Zeile kann ein laufendes Plugin gestoppt und jedes andere gestartet werden. **Start** verwendet immer
+den aktuellen Code und die aktuelle Konfiguration. Ein nicht geladenes Plugin wird dazu geladen, bei einem über sein
+``pause_item`` angehaltenen Plugin wird das Item auf ``False`` gesetzt.
+
+Alle Instanzen eines Plugins verwenden denselben Code. Hat er sich geändert, werden deshalb auch die anderen laufenden
+Instanzen neu gestartet. In diesem Fall erfolgt vorher eine Rückfrage.
+
+Das Menü am Ende der Zeile enthält weitere Aktionen:
+
+- **Bearbeiten**: Öffnet den Dialog des Plugins.
+- **Code neu laden**: Liest den Code des Plugins neu ein und lädt alle geladenen Instanzen neu.
+- **Entladen**: Entfernt das Plugin bis zum nächsten Start aus dem Speicher, ohne die Konfiguration zu verändern.
+- **Plugin-Dokumentation öffnen**: Nur bei geladenen Plugins mit eigener Dokumentation.
+- **Konfiguration löschen**: Entfernt die Konfiguration aus ``etc/plugin.yaml``.
 
 
 .. index:: Plugin Konfiguration
@@ -45,36 +72,10 @@ gestoppt und wieder gestartet werden kann.
 Plugin Konfiguration
 ====================
 
-Über diese Funktion können weitere installierte Plugins zur SmartHomeNG Instanz hinzu konfiguriert oder
-bestehende Konfigurationen geändert werden. Weiterhin ist es auch möglich Plugins aus der Konfiguration
-zu entfernen.
-
-Wenn ein Plugin nur kurzfristig außer Betrieb genommen werden soll, so kann es über einen Schalter deaktiviert
-werden. Dadurch kann es später einfach wieder in Betrieb genommen werden, ohne die Konfiguration erneut
-durchführen zu müssen. Dies wirkt sich jeweils erst nach dem Neustart des Cores aus.
-
-
-Liste der konfigurierten Plugins
-================================
-
-Die Liste der konfigurierten Plugins zeigt alle Konfigurationen an, die in ``etc/plugin.yaml`` gespeichert sind. Der
-Schiebeschalter links in jeder Zeile zeigt ob das Plugin aktiviert ist. Falls nicht, ist es nicht geladen bzw. wird bei
-einem Neustart nicht geladen.
-
-Durch anklicken einer Zeile, wird ein Dialog aktiviert um die Konfiguration des jeweiligen Plugins anzupassen.
-
-.. image:: assets/plugin-configlist.jpg
-   :class: screenshot
-
-Falls eine Plugin Konfiguration geändert wird oder eine neue Plugin Konfiguration hinzugefügt wird, wird der Button am
-unteren Ende der Liste aktiviert, mit dem SmartHomeNG neu gestartet werden kann um die Änderungen zu aktivieren.
-
-
-Konfiguration eines Plugins
-===========================
-
-Über den Schiebeschalter oben links kann die Plugin Konfiguration aktiviert oder deaktiviert werden. Die Änderung
-wird nach einem Neustart von SmartHomeNG aktiv.
+Ein Klick auf eine Zeile öffnet den Dialog des Plugins. Auf dem Smartphone öffnet sich zuerst die Seite des
+Plugins, der Dialog dann über **Konfig & Info**. Der Tab **Konfiguration** enthält die Parameter, der Tab **Info**
+Links zu Dokumentation, Support und Blog, die Metadaten, die Item-Attribute und die Items, die Updates des Plugins
+auslösen.
 
 Default Werte werden in grau angezeigt. Um zu den Standardwerten zurückzukehren, muss nur der Feldinhalt gelöscht werden,
 bzw. bei Auswahl Listen der Wert über das **x** neben dem Wert gelöscht werden.
@@ -82,31 +83,7 @@ bzw. bei Auswahl Listen der Wert über das **x** neben dem Wert gelöscht werden
 .. image:: assets/plugin-config.jpg
    :class: screenshot
 
-Falls eine Konfiguration nicht nur deaktiviert, sondern endgültig gelöscht werden soll, so kann das über den
-**Löschen** Button erfolgen.
+**Sichern** speichert die Konfiguration. Ein laufendes Plugin verwendet sie erst, wenn es neu gestartet wird; bis dahin
+wird an den betroffenen Parametern der aktive Wert angezeigt. **Sichern & neu starten** übernimmt die Änderungen sofort.
 
-.. note::
-
-   Der obige Screenshot wurde im Entwicklermodus aufgenommen, daher sind zusätzlich die Buttons **Neu laden**
-   und **Entladen** sichtbar sowie in der Liste dahinter die entsprechenden Aktions-Icons. Siehe dazu den
-   folgenden Abschnitt.
-
-
-.. index:: Plugins; Laden, Entladen, Neu laden
-.. index:: Admin GUI; Plugin laden
-
-Plugin laden, entladen und neu laden
-====================================
-
-Im **Entwicklermodus** (einstellbar unter System/Konfiguration im Tab Admin Modul) stehen sowohl in der Liste der
-konfigurierten Plugins als auch im Dialog zur Konfiguration eines Plugins zusätzliche Aktions-Buttons zur Verfügung:
-
-- **Laden**: Lädt ein Plugin, ohne dass SmartHomeNG neu gestartet
-  werden muss.
-- **Neu laden**: Entlädt ein bereits geladenes Plugin und instanziiert es anschließend neu — z.B. um eine geänderte
-  Konfiguration ohne Neustart zu übernehmen. Dabei wird auch ggf. veränderter Code neu geladen.
-- **Entladen**: Entfernt die Plugin-Instanz vollständig aus dem Speicher, ohne die Konfiguration selbst zu verändern.
-
-Diese Aktionen greifen tiefer in den Lebenszyklus eines Plugins ein als Start/Stopp in der Plugin-Liste (siehe oben)
-und sind deshalb dem Entwicklermodus vorbehalten.
-
+Über **Plugin hinzufügen** wird ein weiteres installiertes Plugin konfiguriert.

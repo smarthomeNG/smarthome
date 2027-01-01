@@ -145,7 +145,6 @@ class ServerController(RESTResource):
         response['websocket_host'] = self.module.websocket_host
         response['websocket_port'] = self.module.websocket_port
         response['log_chunksize'] = self.module.log_chunksize
-        response['developer_mode'] = self.module.developer_mode
         response['click_dropdown_header'] = self.module.click_dropdown_header
         response['dark_mode'] = self.module.dark_mode
         response['resource_graph_period'] = self.module.resource_graph_period
@@ -450,7 +449,7 @@ class ServerController(RESTResource):
         ),
         ApiDoc(
             summary=(
-                'Extended server info: timezone, core/plugins git branch, developer_mode, '
+                'Extended server info: timezone, core/plugins git branch, '
                 'dark_mode default, resource_graph_period, restart_stops_only, system_power_available, core_pull_available, plugins_pull_available, and more.'
             ),
             method='get',

@@ -236,6 +236,22 @@ class TestDefaultInstance(BindingTestCase):
                 self.assertEqual({}, self.readers({'x': 1}))
                 self.assertEqual({'two': ''}, self.instances(disabled + section('two', extra='default_instance: true')))
 
+    def test_disabling_a_section_keeps_the_names_of_the_others(self):
+        for disabled in ('', 'plugin_enabled: false'):
+            with self.subTest(disabled=disabled):
+                instances = self.instances(section('one', extra=disabled) + section('two'))
+                self.assertEqual('two', instances['two'])
+                self.assertEqual({}, self.readers({'x': 1}))
+
+    def test_a_removed_section_does_not_count(self):
+        self.load(section('one') + section('two'))
+        self.write(section('two'))
+        conf = self.plugins.refresh_plugin_config().conf
+        self.plugins.unload_plugin('one')
+        self.plugins.unload_plugin('two')
+        self.plugins.load_plugin('two', conf['two'])
+        self.assertEqual({'two': 1}, self.readers({'x': 1}))
+
     def test_no_restart_notice_for_a_section_that_stays_the_default_instance(self):
         self.load(section('one', extra='default_instance: true'))
         self.write(section('one', extra='default_instance: true') + section('two'))

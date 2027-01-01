@@ -13,12 +13,13 @@ from typing import Any
 
 from . import common
 from tests.mock.core import MockSmartHome
+from tests.sdp_harness import load_plugin
 
 common.register_shng_log_levels()
 
 import lib.shyaml as shyaml
 from lib.metadata import Metadata
-from modules.admin.api_plugins import PluginsConfigController, PluginsInstalledController
+from modules.admin.api_plugins import PluginsConfigController, PluginsInstalledController, PluginsStateController
 from modules.admin.pullimpact import PendingReloads
 
 
@@ -26,6 +27,93 @@ class _FakeModule:
     def __init__(self, sh):
         self._sh = sh
         self.pending_plugin_reloads = PendingReloads()
+
+
+class TestState(unittest.TestCase):
+    """GET /api/plugins/state: what etc/plugin.yaml asks for next to what is loaded and running."""
+
+    def setUp(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.filename = tmpdir.name + '/plugin.yaml'
+        shutil.copy(common.BASE + '/tests/resources/plugin_disabled_sections.yaml', self.filename)
+        self.sh = MockSmartHome()
+        self.plugins = self.sh.with_plugins_from(tmpdir.name + '/plugin')
+        self.controller = PluginsStateController(_FakeModule(self.sh))
+        self.controller.plugins = self.plugins
+
+    def state(self, name):
+        entry = {entry['configname']: entry for entry in json.loads(self.controller.read())}[name]
+        self.assertEqual('wol', entry['pluginname'])
+        return entry['enabled'], entry['loaded'], entry['running']
+
+    def test_tells_stopped_running_and_disabled_plugins_apart(self):
+        plugin = self.plugins.return_plugin('lone_enabled')
+        assert plugin is not None
+        for running in (False, True):
+            plugin.alive = running
+            self.assertEqual((True, True, running), self.state('lone_enabled'))
+        self.assertEqual((False, False, False), self.state('lone_disabled'))
+
+    def test_an_enabled_plugin_that_could_not_be_loaded_is_listed(self):
+        with open(self.filename, 'a', encoding='utf8') as f:
+            f.write('broken:\n    plugin_name: wol\n    class_path: tests.no_such_plugin\n    class_name: X\n')
+
+        self.assertEqual((True, False, False), self.state('broken'))
+
+    def test_a_loaded_plugin_without_a_section_is_listed_as_not_enabled(self):
+        with open(self.filename, 'w', encoding='utf8') as f:
+            f.write('lone_disabled:\n    plugin_name: wol\n    plugin_enabled: false\n')
+
+        self.assertEqual((False, True), self.state('lone_enabled')[:2])
+
+
+class TestPausedState(unittest.TestCase):
+    """A plugin stopped by setting its pause item is reported as paused, one that stopped otherwise is not."""
+
+    def setUp(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        rig = load_plugin(
+            tmpdir.name,
+            'tests.fixture_pause_plugin',
+            'FixturePause',
+            'dev:\n    pause:\n        type: bool\n',
+            params={'pause_item': 'dev.pause'},
+        )
+        self.plugin = rig.plugin
+        self.pause = rig.item('dev.pause')
+        self.controller = PluginsStateController(_FakeModule(rig.sh))
+        self.plugin.run()
+
+    def state(self):
+        entry = json.loads(self.controller.read())[0]
+        return entry['running'], entry['paused']
+
+    def test_running_plugin_is_not_paused(self):
+        self.assertEqual((True, False), self.state())
+
+    def test_plugin_stopped_by_its_pause_item_is_paused(self):
+        self.pause(True, 'test')
+
+        self.assertEqual((False, True), self.state())
+
+    def test_write_back_of_the_paused_plugin_keeps_it_paused(self):
+        self.pause(True, 'test')
+        self.pause(True, self.plugin.get_fullname())
+
+        self.assertEqual((False, True), self.state())
+
+    def test_plugin_stopped_without_its_pause_item_is_not_paused(self):
+        self.plugin.stop()
+
+        self.assertEqual((False, False), self.state())
+
+    def test_plugin_that_sets_its_pause_item_while_stopping_is_not_paused(self):
+        self.plugin.stop()
+        self.pause(True, self.plugin.get_fullname())
+
+        self.assertEqual((False, False), self.state())
 
 
 class TestReloadPending(unittest.TestCase):
@@ -52,6 +140,20 @@ class TestReloadPending(unittest.TestCase):
 
     def test_nothing_is_marked_by_default(self):
         self.assertFalse(any(section['_reload_pending'] for section in self.sections().values()))
+
+    def test_tells_the_values_in_use_where_they_differ_from_the_configuration(self):
+        plugin: Any = self.plugins.return_plugin('lone_enabled')
+        plugin._parameters = {'port': 1, 'password': 'secret', 'host': 'same'}
+        plugin._hide_parameters = {'password': True}
+        self.assertEqual({}, self.sections()['lone_enabled']['_running_values'])
+
+        with open(self.tmpdir + '/plugin.yaml', encoding='utf8') as f:
+            config = f.read()
+        with open(self.tmpdir + '/plugin.yaml', 'w', encoding='utf8') as f:
+            f.write(config.replace('lone_enabled:\n', 'lone_enabled:\n    port: 2\n    password: other\n'))
+
+        self.assertEqual({'password': None, 'port': 1}, self.sections()['lone_enabled']['_running_values'])
+        self.assertEqual({}, self.sections()['lone_disabled']['_running_values'])
 
     def test_marks_a_loaded_plugin_whose_metadata_changed_on_disk(self):
         base = tempfile.mkdtemp()

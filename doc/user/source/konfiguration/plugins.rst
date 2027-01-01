@@ -120,9 +120,10 @@ Außerdem muss jedem Item die Information mitgegeben werden, auf welche Instanz 
 Items ohne Instanzangabe gehören zu der Instanz, die den leeren Instanzbezeichner hat. Welche das ist,
 wird mit dem Parameter **default_instance** (oder **instance: default**) festgelegt.
 
-- Ist nur ein Abschnitt für das Plugin konfiguriert und aktiv, ist er auch ohne Parameter die Standard-Instanz. Das gilt
-  nicht, wenn ein mit ``plugin_enabled: false`` abgeschalteter Abschnitt desselben Plugins als Standard-Instanz
-  festgelegt ist: Seine Items gehen nicht auf den verbliebenen Abschnitt über.
+- Ist nur ein Abschnitt für das Plugin konfiguriert, ist er auch ohne Parameter die Standard-Instanz.
+- Mit ``plugin_enabled: false`` abgeschaltete Abschnitte zählen mit. Wird ein Abschnitt ab- oder eingeschaltet, behalten
+  die anderen Abschnitte ihren Instanzbezeichner und übernehmen keine Items. Auskommentierte oder gelöschte Abschnitte
+  zählen nicht.
 - Gibt es mehrere Abschnitte und ist keiner als Standard-Instanz festgelegt, nutzt keine Instanz die Attribute ohne
   Instanzangabe. Wird zu einem einzelnen Abschnitt ein zweiter hinzugefügt, sollte der erste deshalb
   ``default_instance: true`` erhalten. Eine Warnung im Log nennt die betroffenen Items.

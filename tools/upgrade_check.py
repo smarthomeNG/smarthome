@@ -477,19 +477,15 @@ class InstancesChecker:
         return section.get('instance') == 'default' or ('default_instance' in section and switch)
 
     @classmethod
-    def new_instance(
-        cls, name: str, section: Mapping, enabled: Sequence[Mapping], configured: Sequence[Mapping]
-    ) -> str:
+    def new_instance(cls, name: str, section: Mapping, configured: Sequence[Mapping]) -> str:
         """
         Instance name of a section as determined by SmartHomeNG
 
         :param name: name of the section
         :param section: the section
-        :param enabled: enabled sections of the same plugin
-        :param configured: all sections of the same plugin
+        :param configured: all sections of the same plugin, including disabled ones
         """
-        lone = len(enabled) == 1 and not any(cls.is_default(other) for other in configured)
-        if cls.is_default(section) or lone:
+        if cls.is_default(section) or len(configured) == 1:
             return ''
         return name.lower()
 
@@ -549,7 +545,7 @@ class InstancesChecker:
             for name in names:
                 section = enabled[name]
                 legacy = self.legacy_instance(section)
-                new = self.new_instance(name, section, [enabled[n] for n in names], configured)
+                new = self.new_instance(name, section, configured)
                 if legacy == new or len(by_legacy[legacy]) > 1:
                     continue
                 if legacy == '':

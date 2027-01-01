@@ -66,7 +66,7 @@ suburl = 'admin'
 
 
 class Admin(Module):
-    version = '2.2.0'
+    version = '2.3.0'
     longname = 'Admin module for SmartHomeNG'
     _port = 0
 
@@ -118,7 +118,6 @@ class Admin(Module):
             self.itemtree_fullpath = self._parameters['itemtree_fullpath']
             self.itemtree_searchstart = self._parameters['itemtree_searchstart']
             self.log_chunksize = self._parameters['log_chunksize']
-            self.developer_mode = self._parameters['developer_mode']
             self.rest_dispatch_force_exception = self._parameters['rest_dispatch_force_exception']
             self.click_dropdown_header = self._parameters['click_dropdown_header']
             self.dark_mode = self._parameters['dark_mode']
@@ -551,6 +550,7 @@ class WebApi(RESTResource):
         self.plugins.installed = PluginsInstalledController(self.module)
         self.plugins.config = PluginsConfigController(self.module)
         self.plugins.info = PluginsInfoController(self.module, self.shng_url_root)
+        self.plugins.state = PluginsStateController(self.module)
         self.plugins.logicparams = PluginsLogicParametersController(self.module)
         self.scenes = ScenesController(self.module)
         self.scenes.reload = ScenesReloadController(self.module)

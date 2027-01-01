@@ -51,9 +51,11 @@ import ctypes
 import inspect
 import sys
 
+import copy
 import json
 import logging
 import threading
+import time
 import collections
 import os.path  # until Backend is modified
 from types import ModuleType
@@ -79,6 +81,7 @@ from lib.constants import (
 from lib.metadata import Metadata
 from lib.utils import Utils
 from lib.pluginalias import add_plugin_alias, remove_plugin_alias
+from lib.pluginfailure import FailurePhase, PluginFailure, collect_load_errors, describe_exception
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +171,8 @@ class Plugins:
         self._plugins_with_default: set[str] = set()
         self._plugin_of_section: dict[str, str] = {}
         self._sections_by_folded_name: dict[str, list[str]] = {}
+        self._failures: dict[str, PluginFailure] = {}
+        self._loaded_sections: dict[str, dict] = {}
         self.threads_early = []
         self.threads_late = []
 
@@ -275,19 +280,15 @@ class Plugins:
     @classmethod
     def _count_plugin_usage(cls, conf: dict) -> dict[str, int]:
         """
-        Count the enabled sections of a plugin configuration per plugin name
+        Count the sections of a plugin configuration per plugin name
 
-        Sections with ``plugin_enabled: false`` are never loaded and are not counted.
+        Sections with ``plugin_enabled: false`` are counted, so that switching a section on or off does not change
+        the instance names of the others.
 
         :param conf: parsed plugin configuration
-        :return: number of enabled sections by plugin name
+        :return: number of sections by plugin name
         """
-        count: dict[str, int] = {}
-        for section in conf.values():
-            if cls._is_section_enabled(section):
-                name = cls._section_plugin_name(section)
-                count[name] = count.get(name, 0) + 1
-        return count
+        return dict(collections.Counter(cls._section_plugin_name(section) for section in conf.values()))
 
     def _unnamed_instance_notices(self, old_count: dict[str, int], conf: dict) -> list[str]:
         """
@@ -413,18 +414,22 @@ class Plugins:
 
         No instance of these plugins reads item attributes without ``@``, unless the item's ``instance`` names it.
 
-        :return: names of the loaded sections by plugin name
+        :return: names of the configured sections, including disabled ones, by plugin name
         """
-        sections: dict[str, list[str]] = {}
+        loaded: set[str] = set()
         with_default = set(self._plugins_with_default)
         for plugin in self.return_plugins():
             section = self.find_section(plugin.get_configname()) if isinstance(plugin, SmartPlugin) else None
             if section is None:
                 continue
-            sections.setdefault(section.plugin, []).append(section.name)
+            loaded.add(section.plugin)
             if plugin.get_instance_name() == '':
                 with_default.add(section.plugin)
-        return {plugin: names for plugin, names in sections.items() if plugin not in with_default}
+        sections: dict[str, list[str]] = {}
+        for name, plugin in self._plugin_of_section.items():
+            if name in self._configured_sections and plugin in loaded - with_default:
+                sections.setdefault(plugin, []).append(name)
+        return sections
 
     def _load_remembered_sections(self) -> dict[str, str]:
         """
@@ -529,11 +534,10 @@ class Plugins:
         # we retain "instance: default" as the only recognized use of "instance:" now
         if self._is_default_section(plg_conf):
             return ''
-        has_default = self._section_plugin_name(plg_conf) in self._plugins_with_default
-        if count == 1 and not has_default:
+        if count == 1:
             return ''
 
-        # second priority: no manual settings, multiple plugins or a disabled default section (use section name)
+        # second priority: no manual settings, multiple sections, enabled or not (use section name)
         if count >= 1:
             return plg_name
 
@@ -698,11 +702,82 @@ class Plugins:
 
         return collections.OrderedDict(sorted(logic_parameters.items()))
 
-    def load_plugin(self, configname: str, conf: dict) -> bool:
+    def load_plugin(self, configname: str, conf: dict, even_if_disabled: bool = False) -> bool:
         """
         load plugin for given section with given config
 
-        return True if plugin was loaded successfully, False if not (even if disabled)
+        :param configname: name of the section in etc/plugin.yaml
+        :param conf: content of the section
+        :param even_if_disabled: if True, load the plugin also if the section has ``plugin_enabled: false``
+        :return: True if plugin was loaded successfully, False if not (also if it is disabled)
+        """
+        section = copy.deepcopy(conf)
+        package = self._class_override(conf)[1] or f'{DIR_PLUGINS}.{self._section_plugin_name(conf)}'
+        with collect_load_errors('lib', package) as errors:
+            try:
+                loaded = self._load_plugin(configname, conf, even_if_disabled)
+            except Exception as e:
+                self._set_failure(configname, FailurePhase.LOAD, describe_exception(e))
+                raise
+        if loaded:
+            self._failures.pop(configname, None)
+            self._loaded_sections[configname] = section
+        elif even_if_disabled or self._is_section_enabled(conf):
+            self._set_failure(configname, FailurePhase.LOAD, errors.reason)
+        return loaded
+
+    def get_failure(self, configname: str) -> PluginFailure | None:
+        """
+        Return why the plugin of a section could not be loaded or started the last time this was tried
+
+        :param configname: name of the section in etc/plugin.yaml
+        :return: the failure, None if the last attempt succeeded, there was none or the plugin was unloaded since
+        """
+        return self._failures.get(configname)
+
+    def _set_failure(self, configname: str, phase: FailurePhase, reason: str) -> None:
+        """
+        Remember the failure of a plugin
+
+        :param configname: name of the section in etc/plugin.yaml
+        :param phase: what the plugin failed at
+        :param reason: error message
+        """
+        self._failures[configname] = PluginFailure(phase, reason, time.time())
+
+    def changed_settings(self, configname: str, conf: dict) -> set[str]:
+        """
+        Tell which settings of a loaded plugin differ from the given ones
+
+        :param configname: name of the section in etc/plugin.yaml
+        :param conf: content of the section, as returned by :meth:`refresh_plugin_config`
+        :return: names of the settings which only take effect when the plugin is loaded again, empty if it is not
+            loaded; switching the section on or off does not count
+        """
+        loaded = self._loaded_sections.get(configname)
+        if loaded is None:
+            return set()
+        missing = object()
+        names = (loaded.keys() | conf.keys()) - {'plugin_enabled'}
+        return {name for name in names if loaded.get(name, missing) != conf.get(name, missing)}
+
+    def run_plugin(self, plugin: SmartPlugin) -> None:
+        """
+        Call ``run()`` of a loaded plugin and remember whether it failed
+
+        :param plugin: the plugin to start
+        :raises Exception: the exception raised by ``run()``
+        """
+        try:
+            plugin.run()
+        except Exception as e:
+            self._set_failure(plugin.get_configname(), FailurePhase.START, describe_exception(e))
+            raise
+        self._failures.pop(plugin.get_configname(), None)
+
+    def _load_plugin(self, configname: str, conf: dict, even_if_disabled: bool) -> bool:
+        """
+        Do the work of :meth:`load_plugin`, with the same parameters and return value
         """
         logger.debug(f'Attempting to load plugin "{conf.get("plugin_name", "(unknown)")}" from section {configname}')
         if not self._allow_class_override and (KEY_CLASS_NAME in conf or KEY_CLASS_PATH in conf):
@@ -736,7 +811,7 @@ class Plugins:
                 self._sh.items.add_struct_definition(plugin_name, struct_name, item_structs[struct_name])
 
         # Test if plugin is disabled
-        if not self._is_section_enabled(conf):
+        if not (even_if_disabled or self._is_section_enabled(conf)):
             logger.info(
                 f'Section {configname} (plugin_name {conf.get("plugin_name", "unknown")}) is disabled - plugin not loaded'
             )
@@ -806,6 +881,7 @@ class Plugins:
                     logger.exception(
                         f"Plugin '{str(classpath).split('.')[1]}' {plugin_version} from section '{configname}'\nException: {e}\nrunning SmartHomeNG {self._sh.version} / plugins {self._sh.plugins_version}"
                     )
+                self._forget_unused_code(classpath, classpath)
         return False
 
     def _parse_existing_items(self, plugin) -> None:
@@ -915,7 +991,11 @@ class Plugins:
             logger.debug(f'myplugin referrer cnt2= {len(gc.get_referrers(myplugin))}')
 
             # remove objects itselves
+            classpath, mymodule = myplugin._classpath, myplugin.__module__
             del myplugin
+            self._failures.pop(configname, None)
+            self._loaded_sections.pop(configname, None)
+            self._forget_unused_code(classpath, mymodule)
 
             try:
                 logger.debug(f'myplugin refcnt nach del    = {PyObject.from_address(myplugin_address).refcnt}')
@@ -948,7 +1028,8 @@ class Plugins:
 
         All instances of a multi-instance plugin share their code, so all of them are replaced: they are
         unloaded in reverse order of their configuration sections, the code is reloaded once, and they are
-        loaded (and, if they were running, started) again in configuration order.
+        loaded (and, if they were running, started) again in configuration order. Instances that were not loaded stay
+        unloaded, loaded ones are loaded again even if their section has been disabled meanwhile.
 
         :param configname: name of the plugin's section in etc/plugin.yaml; any instance of a multi-instance plugin
         :return: True if every instance was reloaded
@@ -992,8 +1073,12 @@ class Plugins:
             unloaded.append(name)
 
         logger.info(f'Reloading plugin {configname}, step 3: reload plugin code')
-        if not self._reimport_modules(classpath, mymodule):
+        with collect_load_errors('lib') as errors:
+            reimported = self._reimport_modules(classpath, mymodule)
+        if not reimported:
             logger.warning(f'Reloading plugin {configname}: error reloading plugin code')
+            for name in group:
+                self._set_failure(name, FailurePhase.LOAD, errors.reason)
             return False
 
         logger.info(f'Reloading plugin {configname}, step 4: load plugin')
@@ -1019,13 +1104,24 @@ class Plugins:
         """
         success = True
         for name in confignames:
-            if not self.load_plugin(name, conf[name]):
+            if not self.load_plugin(name, conf[name], even_if_disabled=True):
                 logger.warning(f'Reloading plugin {name}: load_plugin failed')
                 success = False
             elif was_alive[name]:
                 logger.info(f'Reloading plugin {name}, step 5: start plugin')
                 self.start_plugin(name)
         return success
+
+    def _forget_unused_code(self, classpath: str, mymodule: str) -> None:
+        """
+        Forgets the imported code of a plugin without loaded instances, so that the next load reads it from disk.
+
+        :param classpath: the plugin's package path (e.g. 'plugins.hue2')
+        :param mymodule: the module the plugin's class is defined in, may be outside of classpath
+        """
+        if not any(f'{plugin._classpath}.'.startswith(f'{classpath}.') for plugin in self._plugins):
+            self._forget_modules(classpath, mymodule)
+            invalidate_caches()
 
     @staticmethod
     def _forget_modules(classpath: str, mymodule: str):
@@ -1406,7 +1502,10 @@ class PluginWrapper(threading.Thread):
         Starts this plugin instance
         """
         try:
-            self.plugin.run()
+            if _plugins_instance:
+                _plugins_instance.run_plugin(self.plugin)
+            else:
+                self.plugin.run()
         except Exception as e:
             logger.exception(f"Plugin '{self.plugin.get_shortname()}' exception in run() method: {e}")
 

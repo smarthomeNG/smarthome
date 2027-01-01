@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# vim: set encoding=utf-8 tabstop=4 softtabstop=4 shiftwidth=4 expandtab
+#########################################################################
+#  Copyright 2026-       SmartHomeNG Contributors    https://smarthomeng.de
+#########################################################################
+#  This file is part of SmartHomeNG
+#
+#  SmartHomeNG is free software: you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation, either version 3 of the License, or
+#  (at your option) any later version.
+#
+#  SmartHomeNG is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  You should have received a copy of the GNU General Public License
+#  along with SmartHomeNG. If not, see <http://www.gnu.org/licenses/>.
+#########################################################################
+
+"""What the admin interface tells about a loaded plugin: whether it is paused and why it should be loaded again."""
+
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+from .pullimpact import PendingReloads
+
+if TYPE_CHECKING:
+    from lib.model.smartplugin import SmartPlugin
+    from lib.plugin import Plugins
+
+
+class ReloadReason(StrEnum):
+    """What changed since a plugin was loaded"""
+
+    CODE = 'code'
+    CONFIG = 'config'
+
+
+def reload_reasons(
+    plugins: 'Plugins', pending: PendingReloads, configname: str, section: dict | None
+) -> list[ReloadReason]:
+    """
+    Tell why a plugin should be loaded again
+
+    :param plugins: the plugin loader
+    :param pending: plugins whose files were updated by a pull
+    :param configname: name of the section in etc/plugin.yaml
+    :param section: content of the section, None if it does not exist any more
+    :return: code if its files changed, config if its settings changed; empty if the plugin is not loaded
+    """
+    plugin = plugins.return_plugin(configname)
+    if plugin is None:
+        return []
+    reasons = []
+    if configname in pending or plugin.metadata._changed_on_disk():
+        reasons.append(ReloadReason.CODE)
+    if section is not None and plugins.changed_settings(configname, section):
+        reasons.append(ReloadReason.CONFIG)
+    return reasons
+
+
+def running_values(plugins: 'Plugins', configname: str, section: dict) -> dict[str, object]:
+    """
+    Return the parameters a loaded plugin uses with another value than the configured one
+
+    :param plugins: the plugin loader
+    :param configname: name of the section in etc/plugin.yaml
+    :param section: content of the section
+    :return: values in use by parameter name, None for parameters whose value is not to be shown
+    """
+    plugin = plugins.return_plugin(configname)
+    if plugin is None:
+        return {}
+    return {
+        name: None if plugin._hide_parameters.get(name) else plugin._parameters[name]
+        for name in sorted(plugins.changed_settings(configname, section))
+        if name in plugin._parameters
+    }
+
+
+def is_paused(plugin: 'SmartPlugin') -> bool:
+    """
+    Tell whether somebody paused the plugin with its pause item
+
+    Many plugins set the item themselves when they are stopped for any reason, so that does not count.
+
+    :param plugin: loaded plugin
+    :return: True if the plugin is not working because of its pause item
+    """
+    item = plugin._pause_item
+    if item is None or not item():
+        return False
+    if plugin.alive and not getattr(plugin, 'suspended', False):
+        return False
+    return item.property.last_change_by.split(':')[0] != plugin.get_fullname()

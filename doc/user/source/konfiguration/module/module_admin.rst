@@ -32,7 +32,6 @@ Datei *etc/module.yaml*
        # itemtree_fullpath: True
        # itemtree_searchstart: 2
        # log_chunksize: 1000
-       # developer_mode: False
        # rest_dispatch_force_exception: False
        # click_dropdown_header: False
        # dark_mode: False
@@ -64,7 +63,7 @@ Datei *etc/module.yaml*
 +-------------------------------+------------------------------------------------------------------------------------------------+
 | log_chunksize                 | **Optional**: Größe der gelesenen Blöcke bei der Anzeige großer Logdateien.                    |
 +-------------------------------+------------------------------------------------------------------------------------------------+
-| developer_mode                | **Optional**: Entwickler Modus aktivieren (Ist für das Core Entwickler Team gedacht).          |
+| developer_mode                | **Veraltet**: Ohne Wirkung, entfällt mit Release 3.0. Der Eintrag kann gelöscht werden.        |
 +-------------------------------+------------------------------------------------------------------------------------------------+
 | rest_dispatch_force_exception | **Optional**: Sollen WARNINGs aus REST_dispatch_execute als EXCEPTION geloggt werden?          |
 +-------------------------------+------------------------------------------------------------------------------------------------+
