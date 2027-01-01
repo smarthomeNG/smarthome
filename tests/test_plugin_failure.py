@@ -59,9 +59,18 @@ class TestLoadFailure(FailureTestCase):
         self.assertEqual(FailurePhase.LOAD, phase)
         self.assertIn('no_such_plugin', reason)
 
+    def test_failed_load_keeps_the_imported_code(self):
+        cls = importlib.import_module(PACKAGE).FailingPlugin
+        self.fail_in('init')
+        self.assertFalse(self.plugins.load_plugin('dev', SECTION))
+        self.fail_in('')
+        self.assertTrue(self.plugins.load_plugin('dev', SECTION))
+        self.assertIs(cls, type(self.plugins.return_plugin('dev')))
+
     def test_successful_load_clears_the_failure(self):
         self.fail_in('init')
         self.assertFalse(self.plugins.load_plugin('dev', SECTION))
+        self.fail_in('')
         self.assertTrue(self.plugins.load_plugin('dev', SECTION))
         self.assertIsNone(self.failure())
 

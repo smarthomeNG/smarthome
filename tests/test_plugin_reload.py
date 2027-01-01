@@ -380,6 +380,23 @@ class TestReloadSubmodules(unittest.TestCase):
 
         self.assertEqual(self.plugins.return_plugin('submodulereload').get_message(), 'repaired')
 
+    def test_unchanged_code_stays_imported(self):
+        """Whoever imported the plugin before keeps its classes, such as another plugin or a test."""
+        cls = type(self.plugins.return_plugin('submodulereload'))
+
+        self.assertTrue(self.plugins.unload_plugin('submodulereload'))
+        self.assertTrue(self._load_again())
+
+        self.assertIs(cls, type(self.plugins.return_plugin('submodulereload')))
+
+    def test_code_changed_after_the_unload_is_used(self):
+        self.assertTrue(self.plugins.unload_plugin('submodulereload'))
+        self._write_helper("def get_message():\n    return 'updated later'\n")
+
+        self.assertTrue(self._load_again())
+
+        self.assertEqual(self.plugins.return_plugin('submodulereload').get_message(), 'updated later')
+
     def test_unload_keeps_the_code_while_another_instance_uses_it(self):
         conf = self.plugins.refresh_plugin_config().conf['submodulereload']
         self.assertTrue(self.plugins.load_plugin('sibling', {**conf, 'instance': 'sibling'}))

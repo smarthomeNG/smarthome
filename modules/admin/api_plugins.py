@@ -32,11 +32,12 @@ import lib.shyaml as shyaml
 import lib.config
 from lib.module import Modules
 from lib.plugin import Plugins
+from lib.plugincode import FileStamp, file_stamp
 from lib.metadata import Metadata
 from lib.constants import YAML_FILE, DIR_PLUGINS
 
 from .api_plugin import ensure_plugin_yaml_backup
-from .pluginstate import InstalledVersions, file_stamp, is_paused, reload_reasons, running_values
+from .pluginstate import InstalledVersions, is_paused, reload_reasons, running_values
 from .rest import ApiDoc, RESTResource
 
 
@@ -64,7 +65,7 @@ class PluginsInstalledController(RESTResource):
         )
 
         # per plugin directory: stamp of its plugin.yaml and the data read from it, None if it is not usable
-        self._plugin_data: dict[str, tuple[tuple[int, ...], dict | None]] = {}
+        self._plugin_data: dict[str, tuple[FileStamp, dict | None]] = {}
 
     def _read_plugin_data(self, name: str, filename: str) -> dict | None:
         """

@@ -21,10 +21,11 @@
 
 """What the admin interface tells about a plugin: installed version, whether it is paused, why to load it again."""
 
-import os
 import re
 from enum import StrEnum
 from typing import TYPE_CHECKING
+
+from lib.plugincode import FileStamp, file_stamp
 
 from .pullimpact import PendingReloads
 
@@ -37,20 +38,6 @@ if TYPE_CHECKING:
 _VERSION = re.compile(r"""^plugin:.*\n(?:[ \t#].*\n|\s*\n)*?[ \t]+version:[ \t]*['"]?([^\s'"#]+)""", re.MULTILINE)
 
 
-def file_stamp(filename: str) -> tuple[int, ...] | None:
-    """
-    Return a value that changes when a file is edited or replaced
-
-    :param filename: path of the file
-    :return: the value, None if there is no such file
-    """
-    try:
-        stat = os.stat(filename)
-    except OSError:
-        return None
-    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-
-
 class InstalledVersions:
     """
     Versions of the plugins on disk, cheap enough to be polled
@@ -60,7 +47,7 @@ class InstalledVersions:
     """
 
     def __init__(self) -> None:
-        self._versions: dict[str, tuple[tuple[int, ...], str]] = {}
+        self._versions: dict[str, tuple[FileStamp, str]] = {}
 
     def get(self, filename: str) -> str:
         """

@@ -81,6 +81,7 @@ from lib.constants import (
 from lib.metadata import Metadata
 from lib.utils import Utils
 from lib.pluginalias import add_plugin_alias, remove_plugin_alias
+from lib.plugincode import ImportedCode
 from lib.pluginfailure import FailurePhase, PluginFailure, collect_load_errors, describe_exception
 
 logger = logging.getLogger(__name__)
@@ -173,6 +174,7 @@ class Plugins:
         self._sections_by_folded_name: dict[str, list[str]] = {}
         self._failures: dict[str, PluginFailure] = {}
         self._loaded_sections: dict[str, dict] = {}
+        self._imported_code = ImportedCode()
         self.threads_early = []
         self.threads_late = []
 
@@ -837,10 +839,14 @@ class Plugins:
                     plugin_version = 'version unknown'
                 self._test_duplicate_pluginconfiguration(configname, classname, instance)
                 os.chdir((self._sh._base_dir))
+                self._forget_outdated_code(classpath)
                 try:
-                    plugin_thread = PluginWrapper(
-                        self._sh, configname, classname, classpath, args, instance, self.meta, self._configfile
-                    )
+                    try:
+                        plugin_thread = PluginWrapper(
+                            self._sh, configname, classname, classpath, args, instance, self.meta, self._configfile
+                        )
+                    finally:
+                        self._imported_code.remember(classpath)
                     if plugin_thread._init_complete:
                         try:
                             try:
@@ -881,7 +887,6 @@ class Plugins:
                     logger.exception(
                         f"Plugin '{str(classpath).split('.')[1]}' {plugin_version} from section '{configname}'\nException: {e}\nrunning SmartHomeNG {self._sh.version} / plugins {self._sh.plugins_version}"
                     )
-                self._forget_unused_code(classpath, classpath)
         return False
 
     def _parse_existing_items(self, plugin) -> None:
@@ -991,11 +996,9 @@ class Plugins:
             logger.debug(f'myplugin referrer cnt2= {len(gc.get_referrers(myplugin))}')
 
             # remove objects itselves
-            classpath, mymodule = myplugin._classpath, myplugin.__module__
             del myplugin
             self._failures.pop(configname, None)
             self._loaded_sections.pop(configname, None)
-            self._forget_unused_code(classpath, mymodule)
 
             try:
                 logger.debug(f'myplugin refcnt nach del    = {PyObject.from_address(myplugin_address).refcnt}')
@@ -1112,15 +1115,17 @@ class Plugins:
                 self.start_plugin(name)
         return success
 
-    def _forget_unused_code(self, classpath: str, mymodule: str) -> None:
+    def _forget_outdated_code(self, classpath: str) -> None:
         """
-        Forgets the imported code of a plugin without loaded instances, so that the next load reads it from disk.
+        Forgets the imported code of a plugin if its files changed, so that it is read from disk.
+
+        Code in use by a loaded instance is kept: all instances of a plugin share it.
 
         :param classpath: the plugin's package path (e.g. 'plugins.hue2')
-        :param mymodule: the module the plugin's class is defined in, may be outside of classpath
         """
-        if not any(f'{plugin._classpath}.'.startswith(f'{classpath}.') for plugin in self._plugins):
-            self._forget_modules(classpath, mymodule)
+        in_use = any(f'{plugin._classpath}.'.startswith(f'{classpath}.') for plugin in self._plugins)
+        if not in_use and self._imported_code.is_changed(classpath):
+            self._forget_modules(classpath, classpath)
             invalidate_caches()
 
     @staticmethod
