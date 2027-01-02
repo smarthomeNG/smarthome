@@ -601,6 +601,7 @@
     "INVALID_IP_ADDRESS": "n'est pas une adresse IP valide",
     "OPEN_WEBIF": "Ouvrir interface web",
     "OPEN_DOC": "Ouvrir documentation de l'extension",
+    "OPEN_SUPPORT_THREAD": "Ouvrir le fil de support",
     "ADDING": "Ajout de la configuration du plugin",
     "UNLOADING": "Déchargement du plugin",
     "RELOADING": "Rechargement du plugin",

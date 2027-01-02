@@ -628,6 +628,7 @@
     "INVALID_IP_ADDRESS": "is not a valid IP address",
     "OPEN_WEBIF": "Open webinterface",
     "OPEN_DOC": "Open plugin documentation",
+    "OPEN_SUPPORT_THREAD": "Open support thread",
     "ADDING": "Adding plugin configuration",
     "UNLOADING": "Unloading plugin",
     "RELOADING": "Reloading plugin",

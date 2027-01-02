@@ -628,6 +628,7 @@
     "INVALID_IP_ADDRESS": "ist keine gültige IP Adresse",
     "OPEN_WEBIF": "Webinterface öffnen",
     "OPEN_DOC": "Plugin-Dokumentation öffnen",
+    "OPEN_SUPPORT_THREAD": "Support-Thread öffnen",
     "ADDING": "Plugin-Konfiguration wird hinzugefügt",
     "UNLOADING": "Plugin wird entladen",
     "RELOADING": "Plugin wird neu geladen",
