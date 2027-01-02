@@ -92,6 +92,12 @@ $(window).bind('datatables_defaults', function() {
 						window.pageLength[tableId] = {pagelength: window.defaultPageLength};
 						setCookie("pagelength", window.pageLength, 3650, window.pluginname);
 					}
+					// stateSave restores the page length pageResize computed last time. No lengthMenu
+					// option matches it, and no length.dt fires while the length stays the same, so
+					// the <select> would stay blank
+					if (window.pageLength[tableId].pagelength == 1) {
+						$(this).closest('.dt-container').find('.dt-length select').val('1');
+					}
 
 					if (typeof window.row_count !== 'undefined' && window.row_count !== 'false') {
 						setTimeout(function() { window.row_count = $.fn.dataTable.tables({ visible: true, api: true }).rows( {page:'current'} ).count(); console.log("Row count after init is " + window.row_count);}, 200);
